@@ -95,6 +95,81 @@ def _find(page, term):
     return page.search_for(term, textpage=text)
 
 
+def _stream_mentions(obj, mentions):
+    if mupdf.pdf_is_array(obj):     # a form's XML may come in parts
+        return any(_stream_mentions(mupdf.pdf_array_get(obj, i), mentions) for i in range(mupdf.pdf_array_len(obj)))
+    if not mupdf.pdf_is_stream(obj):
+        return False
+    data = mupdf.pdf_load_stream(obj).fz_buffer_extract()
+    return mentions(*(data.decode(code, "replace") for code in ("utf-8", "utf-16-le", "utf-16-be")))
+
+
+def _drop_spoken_text(doc, pdf, xrefs, mentions):
+    """Delete the copies of the text that page contents keep for copying and reading aloud, returning how many."""
+    dropped = 0
+    for xref in xrefs:
+        data = doc.xref_stream(xref) or b""
+        if not re.search(rb"/(ActualText|Alt|E)\b", data):
+            continue
+        parts, done = [], 0
+        for tag in re.finditer(rb"/[^\s<>\[\]()/]+\s*(?=<<)", data):
+            if tag.end() < done:
+                continue
+            source = mupdf.fz_open_buffer(mupdf.fz_new_buffer_from_copied_data(data))
+            mupdf.fz_seek(source, tag.end(), 0)
+            try:
+                props = mupdf.pdf_parse_stm_obj(pdf, source, mupdf.PdfLexbuf(mupdf.PDF_LEXBUF_SMALL))
+            except Exception:       # not a dictionary, but text or picture data that looks like one
+                continue
+            end = mupdf.fz_tell(source)
+            found = [key for key in ("ActualText", "Alt", "E") if mupdf.pdf_dict_gets(props, key).m_internal
+                     and mentions(mupdf.pdf_to_text_string(mupdf.pdf_dict_gets(props, key)))]
+            if found and re.match(rb"\s*(BDC|DP)\b", data[end:end + 20]):
+                for key in found:
+                    mupdf.pdf_dict_dels(props, key)
+                parts += [data[done:tag.end()], fitz.JM_object_to_buffer(props, 1, 1).fz_buffer_extract()]
+                done = end
+                dropped += len(found)
+        if parts:
+            doc.update_stream(xref, b"".join(parts) + data[done:])
+    return dropped
+
+
+def _blank_texts(obj, mentions):
+    """Empty the texts in one PDF object that mention a term, returning how many. Other objects it refers to are not followed."""
+    blanked = 0
+    if mupdf.pdf_is_array(obj):
+        for i in range(mupdf.pdf_array_len(obj)):
+            value = mupdf.pdf_array_get(obj, i)
+            if mupdf.pdf_is_string(value) and mentions(mupdf.pdf_to_text_string(value)):
+                mupdf.pdf_array_put(obj, i, mupdf.pdf_new_text_string(""))
+                blanked += 1
+            elif not mupdf.pdf_is_indirect(value):
+                blanked += _blank_texts(value, mentions)
+    elif mupdf.pdf_is_dict(obj):
+        for key in [mupdf.pdf_dict_get_key(obj, i) for i in range(mupdf.pdf_dict_len(obj))]:
+            value = mupdf.pdf_dict_get(obj, key)
+            name = mupdf.pdf_to_name(key)
+            if mupdf.pdf_is_string(value) and mentions(mupdf.pdf_to_text_string(value)):
+                mupdf.pdf_dict_put(obj, key, mupdf.pdf_new_text_string(""))
+                blanked += 1
+            elif name == "PieceInfo" or (name in ("Metadata", "JS", "XFA", "RC", "RV", "V", "DV")
+                                         and _stream_mentions(value, mentions)):
+                # PieceInfo is a private copy that the app which made the PDF keeps, in a form of its own
+                mupdf.pdf_dict_del(obj, key)
+                blanked += 1
+            elif not mupdf.pdf_is_indirect(value):
+                blanked += _blank_texts(value, mentions)
+    return blanked
+
+
+def _picture_pages(doc):
+    """Pages that are mostly one picture, such as a scan, without the invisible text that OCR adds."""
+    return [n for n, page in enumerate(doc, start=1)
+            if any(abs(fitz.Rect(i["bbox"]) & page.rect) > abs(page.rect) / 2 for i in page.get_image_info())
+            and not any(span["type"] == 3 for span in page.get_texttrace())]
+
+
 def _has_attachments(doc):
     owners = [doc.pdf_catalog()] + [doc.page_xref(i) for i in range(len(doc))]
     return (doc.embfile_count() > 0
@@ -151,6 +226,13 @@ def pdf_redact(inp, s, out_dir):
                 changed = boxed = True
             if changed:
                 page.apply_redactions()
+                for copy in ("Thumb", "PieceInfo"):     # a small picture of the page, and an app's private copy
+                    mupdf.pdf_dict_dels(mupdf.pdf_load_object(pdf, page.xref), copy)
+            contents = page.get_contents() + [form[0] for form in page.get_xobjects()]
+            if changed:     # these copies may hold a term in several parts, or what a box covers
+                _drop_spoken_text(doc, pdf, contents, lambda text: True)
+            else:
+                redactions += _drop_spoken_text(doc, pdf, contents, mentions)
             redactions += _drop_links(pdf, page, mentions)
             # Notes and form values are stored outside the page text, so redaction marks leave them in place.
             redactions += _drop(page.first_annot, page.delete_annot, lambda a: (
@@ -173,9 +255,22 @@ def pdf_redact(inp, s, out_dir):
             redactions += len(hidden)
         if mentions(doc.get_xml_metadata()):
             doc.del_xml_metadata()
+            redactions += 1
+        if terms:
+            # Picture descriptions, field names, scripts, custom properties and so on
+            redactions += sum(_blank_texts(mupdf.pdf_load_object(pdf, xref), mentions)
+                              for xref in range(1, doc.xref_length()))
+        for idx, page in enumerate(doc, start=1):
+            if any(_find(page, term) for term in terms):
+                raise ValueError(f"page {idx} still has a term that could not be removed; cover it with box instead")
+        unsearchable = _picture_pages(doc) if terms else []
+        if unsearchable and not redactions:
+            raise ValueError(f"none of the terms were found, but page {', '.join(map(str, unsearchable))} is a picture whose "
+                             "words cannot be searched; cover them with box instead")
         doc.save(out, garbage=4, deflate=True)
     return {"document": {"path": out, "format": "pdf",
                          "props": {"format": "pdf", "pages": page_count, "redactions": redactions,
+                                   "unsearchable_pages": unsearchable,
                                    "bytes": os.path.getsize(out)}}}
 
 
