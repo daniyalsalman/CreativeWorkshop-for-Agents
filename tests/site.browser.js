@@ -130,6 +130,34 @@ async function check() {
     assert.equal(await page.locator("details").count(), 1);
     await page.unroute("**/data/utilities.json");
 
+    await page.evaluate(() => {
+      window.copied = [];
+      navigator.clipboard.writeText = async text => { window.copied.push(text); };
+    });
+    const copyButton = page.locator("details[open] .copy");
+    const copyLabel = text => page.waitForFunction(want =>
+      document.querySelector("details[open] .copy").textContent === want, text);
+    const copyFocused = () => copyButton.evaluate(button => document.activeElement === button);
+    const copyCount = () => page.evaluate(() => window.copied.length);
+    await copyButton.focus();
+    for (const [index, key] of ["Enter", "Space"].entries()) {
+      await page.keyboard.press(key);
+      await copyLabel("Copied");
+      await page.keyboard.press(key);
+      assert.equal(await copyCount(), index + 1);
+      assert.ok(await copyFocused());
+      await copyLabel("Copy");
+      assert.ok(await copyFocused());
+    }
+    await page.keyboard.press("Enter");
+    await copyLabel("Copied");
+    await page.keyboard.press("Shift+Tab");
+    assert.ok(!await copyFocused());
+    const movedTo = await page.evaluateHandle(() => document.activeElement);
+    await copyLabel("Copy");
+    assert.equal(await copyCount(), 3);
+    assert.ok(await movedTo.evaluate(el => el !== document.body && el === document.activeElement));
+
     assert.equal(await page.getByRole("heading", { level: 1 }).count(), 1);
     await page.emulateMedia({ forcedColors: "active" });
     await page.click('[data-mode="windows"]');

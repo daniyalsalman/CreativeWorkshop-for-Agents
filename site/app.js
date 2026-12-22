@@ -248,9 +248,11 @@
   }
 
   async function copy(button) {
+    // aria-disabled, not disabled: Chrome drops keyboard focus from a disabled button.
+    if (button.getAttribute("aria-disabled") === "true") return;
     const text = button.previousElementSibling.textContent;
     const label = button.textContent;
-    button.disabled = true;
+    button.setAttribute("aria-disabled", "true");
     try {
       await navigator.clipboard.writeText(text);
       button.textContent = "Copied";
@@ -259,7 +261,7 @@
       selection.selectAllChildren(button.previousElementSibling);
       button.textContent = "Copy manually";
     }
-    setTimeout(() => { button.textContent = label; button.disabled = false; }, 1800);
+    setTimeout(() => { button.textContent = label; button.removeAttribute("aria-disabled"); }, 1800);
   }
 
   function setup(data) {
