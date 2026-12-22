@@ -466,6 +466,15 @@ class Adapter(unittest.TestCase):
         out = self.invoke("image.geometry.resize@1", {"width": 3}, path=palette)["result"]["outputs"]["image"]
         self.assertNotIn(_open_copy(out["path"]).convert("L").getpixel((1, 0)), (0, 255))
 
+    def test_cmyk_to_webp_is_converted_like_png(self):
+        path = os.path.join(self.dir, "print.jpg")
+        Image.new("CMYK", (8, 8), (0, 220, 220, 30)).save(path, quality=95)
+        for fmt in ("png", "webp"):
+            with self.subTest(format=fmt):
+                out = self.invoke("image.format.convert@1", {"format": fmt, "quality": 90}, path=path)["result"]["outputs"]["image"]
+                self.assertEqual(out["props"]["mode"], "RGB")
+                self.assertEqual(_open_copy(out["path"]).mode, "RGB")
+
 
 if __name__ == "__main__":
     unittest.main()

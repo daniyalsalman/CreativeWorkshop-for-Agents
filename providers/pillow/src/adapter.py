@@ -1194,7 +1194,7 @@ def invoke(params):
     if (image.mode in ("P", "PA", "1") and capability in NEEDS_PIXELS) or (image.mode == "CMYK" and (
             capability in IMAGE_TO_IMAGE and capability != "image.color.convert-profile"
             or capability == "image.geometry.slice" and settings.get("format", "png") != "jpeg"
-            or capability == "image.format.convert" and settings["format"] == "png")):
+            or capability == "image.format.convert" and settings["format"] in ("png", "webp"))):
         image = _to_rgb(image)
 
     if capability in IMAGE_TO_IMAGE:
