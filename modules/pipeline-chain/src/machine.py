@@ -228,10 +228,14 @@ class Pipeline:
         steps, outputs = self._link(recipe, constraints)
         refs = self._inputs(recipe, files)
         workspace = (constraints or {}).get("workspace", "")
+
+        def locate(path):
+            return os.path.abspath(os.path.join(workspace, os.path.expanduser(path)))
+
         for step in steps:
             for port, wire in step["wires"].items():
                 if wire[0] == "file":
-                    path = os.path.abspath(os.path.join(workspace, os.path.expanduser(wire[1])))
+                    path = locate(wire[1])
                     if not os.path.isfile(path):
                         raise _error("input.not-found", f"no file at {path}", f"check {port}", step["where"])
                     step["wires"][port] = ("ref", self.store.put(path, self.registry.type_for_file(path) or "Any"))
@@ -240,7 +244,7 @@ class Pipeline:
                 if not isinstance(value, str) or not value.strip():
                     continue
                 if name in ("extra_audio", "extra_images", "extra_pdfs", "extra_videos"):
-                    paths = value.split(",")
+                    paths = _split_paths(value, lambda path: os.path.isfile(locate(path)))
                 elif name.endswith("_path") or name in ("reference", "second_video"):
                     paths = [value]
                 else:
@@ -249,7 +253,7 @@ class Pipeline:
                 for item in paths:
                     if not item.strip():
                         continue
-                    path = os.path.abspath(os.path.join(workspace, os.path.expanduser(item.strip())))
+                    path = locate(item.strip())
                     if not os.path.isfile(path):
                         raise _error("input.not-found", f"no file at {path}", f"check {name}", step["where"])
                     if step["deterministic"]:
@@ -280,6 +284,34 @@ class Pipeline:
             if block_id:
                 return block_id, [block_id]
         return None, candidates
+
+
+def _split_paths(value, is_file):
+    """Paths from a comma-separated list. A file or folder name may contain commas too."""
+    pieces = value.split(",")
+    count = len(pieces)
+
+    def name(start, end):
+        return ",".join(pieces[start:end]).strip()
+
+    def file_end(start, ends):
+        return next((end for end in ends if is_file(name(start, end))), None)
+
+    # Worked out from the back: where each name ends if it and everything after it are files, shortest name first.
+    whole = {count: count}
+    for start in reversed(range(count)):
+        end = file_end(start, (e for e in range(start + 1, count + 1) if e in whole))
+        if end or (start + 1 in whole and not name(start, start + 1)):
+            whole[start] = end or start + 1
+    paths, start = [], 0
+    while start < count:
+        end = whole.get(start) or file_end(start, range(start + 1, count + 1))
+        if not end:     # a missing file: its name runs up to a file extension or the next file
+            end = next((e for e in range(start + 1, count) if not name(start, e)
+                        or os.path.splitext(name(e - 1, e))[1][1:].isalnum() or file_end(e, range(e + 1, count + 1))), count)
+        paths.append(name(start, end))
+        start = end
+    return [path for path in paths if path.strip(" ,")]
 
 
 def _check_shape(recipe, target):

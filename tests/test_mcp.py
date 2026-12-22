@@ -153,6 +153,25 @@ class Tools(unittest.TestCase):
             os.remove(layer)
             self.assertEqual(self.call("plan", **args)[0]["code"], "input.not-found")
 
+    def test_extra_files_may_have_commas_in_their_names(self):
+        os.makedirs(os.path.join(self.work, "Rome, Italy"))
+        for name in ("a, b.png", "Rome, Italy/c.png", "d.png"):
+            shutil.copy(FIXTURE, os.path.join(self.work, name))
+        args = {"target": "image.composite.grid", "files": ["photo.png"], "output_dir": "commas"}
+        data, error = self.call("run", **args, settings={"extra_images": "a, b.png, Rome, Italy/c.png,d.png,"})
+        self.assertFalse(error, data)
+        data, error = self.call("run", **args, settings={"extra_images": "gone.png, d.png"})
+        self.assertEqual(data["code"], "input.not-found")
+        self.assertTrue(data["message"].endswith("gone.png"), data["message"])
+        data, error = self.call("run", **args, settings={"extra_images": "d.png, Rome, Italy/gone.png"})
+        self.assertTrue(data["message"].endswith("gone.png") and "Rome, Italy" in data["message"], data["message"])
+        data, error = self.call("run", **args, settings={"extra_images": "gone.png, lost.png"})
+        self.assertTrue(data["message"].endswith("gone.png"), data["message"])
+        shutil.copy(FIXTURE, os.path.join(self.work, "a.png"))      # "a, b.png" is still read as one name
+        shutil.copy(FIXTURE, os.path.join(self.work, "d.png, e.png"))
+        data, error = self.call("run", **args, settings={"extra_images": "d.png, e.png, a, b.png"})
+        self.assertFalse(error, data)
+
     def test_a_recipe_with_several_outputs_returns_them_all(self):
         with open(os.path.join(self.work, "two.yaml"), "w", encoding="utf-8") as f:
             f.write("recipe: image.t.two\ninputs: { photo: Image }\noutputs:\n"

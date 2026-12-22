@@ -770,13 +770,41 @@ def analyze_palette(image, s, output_dir):
                                                          "colors": [c["hex"] for c in swatches]}}
 
 
+def _split_paths(value):
+    """Paths from a comma-separated list. A file or folder name may contain commas too."""
+    pieces = value.split(",")
+    count = len(pieces)
+
+    def name(start, end):
+        return ",".join(pieces[start:end]).strip()
+
+    def file_end(start, ends):
+        return next((end for end in ends if os.path.isfile(name(start, end))), None)
+
+    # Worked out from the back: where each name ends if it and everything after it are files, shortest name first.
+    whole = {count: count}
+    for start in reversed(range(count)):
+        end = file_end(start, (e for e in range(start + 1, count + 1) if e in whole))
+        if end or (start + 1 in whole and not name(start, start + 1)):
+            whole[start] = end or start + 1
+    paths, start = [], 0
+    while start < count:
+        end = whole.get(start) or file_end(start, range(start + 1, count + 1))
+        if not end:     # a missing file: its name runs up to a file extension or the next file
+            end = next((e for e in range(start + 1, count) if not name(start, e)
+                        or os.path.splitext(name(e - 1, e))[1][1:].isalnum() or file_end(e, range(e + 1, count + 1))), count)
+        paths.append(name(start, end))
+        start = end
+    return [path for path in paths if path.strip(" ,")]
+
+
 def composite_grid(image, s):
     cols = max(1, int(s.get("columns", 2)))
     rows = max(1, int(s.get("rows", 2)))
     gap = max(0, int(s.get("gap", 8)))
     tile_w = max(32, int(s.get("tile_width", 240)))
     bg = _parse_color(s.get("background", "#ffffff"))
-    extras = [p.strip() for p in str(s.get("extra_images") or "").split(",") if p.strip()]
+    extras = _split_paths(str(s.get("extra_images") or ""))
     sources = [image] + [_to_8bit(ImageOps.exif_transpose(_open({"path": p}))) for p in extras]
     ratio = image.height / max(1, image.width)
     tile_h = max(16, round(tile_w * ratio))

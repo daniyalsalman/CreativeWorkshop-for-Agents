@@ -1097,8 +1097,36 @@ def _parse_subtitles(path, keep_tags=False):
     return cues
 
 
+def _split_paths(value):
+    """Paths from a comma-separated list. A file or folder name may contain commas too."""
+    pieces = value.split(",")
+    count = len(pieces)
+
+    def name(start, end):
+        return ",".join(pieces[start:end]).strip()
+
+    def file_end(start, ends):
+        return next((end for end in ends if os.path.isfile(name(start, end))), None)
+
+    # Worked out from the back: where each name ends if it and everything after it are files, shortest name first.
+    whole = {count: count}
+    for start in reversed(range(count)):
+        end = file_end(start, (e for e in range(start + 1, count + 1) if e in whole))
+        if end or (start + 1 in whole and not name(start, start + 1)):
+            whole[start] = end or start + 1
+    paths, start = [], 0
+    while start < count:
+        end = whole.get(start) or file_end(start, range(start + 1, count + 1))
+        if not end:     # a missing file: its name runs up to a file extension or the next file
+            end = next((e for e in range(start + 1, count) if not name(start, e)
+                        or os.path.splitext(name(e - 1, e))[1][1:].isalnum() or file_end(e, range(e + 1, count + 1))), count)
+        paths.append(name(start, end))
+        start = end
+    return [path for path in paths if path.strip(" ,")]
+
+
 def video_timeline_concat(inp, s, out_dir):
-    extras = [p.strip() for p in str(s.get("extra_videos") or "").split(",") if p.strip()]
+    extras = _split_paths(str(s.get("extra_videos") or ""))
     clips = [inp] + (extras if extras else [inp])
     for c in clips:
         if not os.path.isfile(c):
@@ -1144,7 +1172,7 @@ TRANSITIONS = {"fade": "fade", "dissolve": "dissolve",
 
 
 def video_transition_crossfade(inp, s, out_dir):
-    extras = [p.strip() for p in str(s.get("extra_videos") or "").split(",") if p.strip()]
+    extras = _split_paths(str(s.get("extra_videos") or ""))
     clips = [inp] + (extras or [inp])
     for c in clips:
         if not os.path.isfile(c):
@@ -1569,7 +1597,7 @@ def video_frames_assemble(zip_path, s, out_dir):
 
 
 def audio_edit_concat(inp, s, out_dir):
-    extras = [p.strip() for p in str(s.get("extra_audio") or "").split(",") if p.strip()]
+    extras = _split_paths(str(s.get("extra_audio") or ""))
     clips = [inp] + (extras if extras else [inp])
     for c in clips:
         if not os.path.isfile(c):
@@ -1603,7 +1631,7 @@ def audio_edit_concat(inp, s, out_dir):
 
 
 def audio_mix_tracks(inp, s, out_dir):
-    extras = [p.strip() for p in str(s.get("extra_audio") or "").split(",") if p.strip()]
+    extras = _split_paths(str(s.get("extra_audio") or ""))
     tracks = [inp] + (extras if extras else [inp])
     for t in tracks:
         if not os.path.isfile(t):

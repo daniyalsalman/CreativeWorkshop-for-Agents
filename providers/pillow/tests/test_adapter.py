@@ -90,6 +90,14 @@ class Adapter(unittest.TestCase):
         out = self.invoke("image.composite.grid@1", {"extra_images": other}, path)["result"]["outputs"]["image"]
         self.assertNotIn("icc_profile", _open_copy(out["path"]).info)
 
+    def test_grid_accepts_commas_in_file_names(self):
+        paths = [self.png(name, Image.new("RGB", (40, 20), colour))
+                 for name, colour in (("a, b.png", (0, 0, 255)), ("c,d,e.png", (0, 255, 0)))]
+        out = self.invoke("image.composite.grid@1", {"extra_images": ",".join(paths), "columns": 3, "rows": 1,
+                                                     "gap": 0, "tile_width": 40})["result"]["outputs"]["image"]
+        grid = _open_copy(out["path"]).convert("RGB")
+        self.assertEqual([grid.getpixel((x, 10)) for x in (60, 100)], [(0, 0, 255), (0, 255, 0)])
+
     def test_png_slice_tiles_keep_transparency(self):
         path = self.png("clear.png", Image.new("RGBA", (8, 8), (255, 0, 0, 0)))
         result = self.invoke("image.geometry.slice", {"columns": 1, "rows": 1, "format": "png"}, path)["result"]["outputs"]["archive"]
