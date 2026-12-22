@@ -598,6 +598,45 @@ class FFmpegAdapterTests(unittest.TestCase):
         bad = self.invoke("video.nope@1", "video", self.video)
         self.assertEqual(bad["error"]["data"]["code"], "provider.unsupported")
 
+    def test_subtitle_encodings(self):
+        cues = "1\n00:00:00,000 --> 00:00:01,000\nCaf\u00e9\n\n2\n00:00:01,000 --> 00:00:02,000\nplain\n"
+        ass = ("[Script Info]\nScriptType: v4.00+\n\n[Events]\n"
+               "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+               "Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Caf\u00e9\n"
+               "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,plain\n")
+        files = {"srt": cues, "vtt": "WEBVTT\n\n" + cues.replace(",", "."), "ass": ass}
+        cases = []
+        for encoding, mark in (("utf-8", ""), ("utf-8", "\ufeff"), ("utf-16-le", "\ufeff"), ("utf-16-be", "\ufeff"),
+                               ("utf-16-le", ""), ("utf-16-be", ""), ("cp1252", "")):
+            for ext, text in files.items():
+                path = os.path.join(self.tmp, f"captions{len(cases)}.{ext}")
+                with open(path, "wb") as f:
+                    f.write((mark + text).replace("\n", "\r\n").encode(encoding))
+                cases.append((encoding, mark, "video.subtitle.convert@1", {"subtitle": path}, {"format": "srt"}))
+                both = {"video": self.video, "subtitle": path}
+                cases.append((encoding, mark, "video.subtitle.add-track@1", both, {"format": "mkv"}))
+                if ext != "ass":
+                    cases.append((encoding, mark, "video.subtitle.burn-in@1", both, {}))
+        responses = self.call(*({"method": "invoke", "params": {
+            "capability": cap, "settings": settings, "output_dir": tempfile.mkdtemp(dir=self.tmp),
+            "inputs": {port: {"path": path} for port, path in inputs.items()},
+        }} for _, _, cap, inputs, settings in cases))
+        frames = set()
+        for (encoding, mark, cap, inputs, _), res in zip(cases, responses):
+            with self.subTest(encoding=encoding, mark=bool(mark), cap=cap, file=os.path.basename(inputs["subtitle"])):
+                if encoding == "cp1252":
+                    self.assertIn("save the file as UTF-8", res["error"]["message"])
+                    continue
+                out, = res["result"]["outputs"].values()
+                if cap == "video.subtitle.burn-in@1":
+                    frames.add(tuple(self.frame(out["path"], 0.5)))
+                    continue
+                shown = subprocess.check_output([FFMPEG, "-v", "error", "-i", out["path"], "-map", "0:s:0",
+                                                 "-f", "srt", "-"]).decode("utf-8")
+                self.assertIn("Caf\u00e9", shown)
+                self.assertIn("plain", shown)
+        self.assertEqual(len(frames), 1)  # the same words are drawn whatever the encoding
+
     def test_numbered_zip_frames_keep_numeric_order(self):
         frames = os.path.join(self.tmp, "numbered.zip")
         colors = {1: "red", 2: "lime", 10: "blue"}

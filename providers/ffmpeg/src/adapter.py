@@ -650,7 +650,8 @@ def video_subtitle_convert(inp, s, out_dir):
     fmt = s.get("format", "vtt")
     codec = {"srt": "srt", "vtt": "webvtt", "ass": "ass"}[fmt]
     out = os.path.join(out_dir, f"subtitles.{fmt}")
-    _run(["-i", inp, "-c:s", codec, out])
+    with tempfile.TemporaryDirectory(dir=out_dir) as stage:
+        _run(["-i", _utf8_subtitles(inp, stage), "-c:s", codec, out])
     return {"subtitle": {"path": out, "format": fmt, "props": {"format": fmt}}}
 
 
@@ -664,13 +665,15 @@ def video_subtitle_add_track(inp, s, out_dir, subtitle):
         codec = "ass"
     out = os.path.join(out_dir, f"video.{fmt}")
     # the new track goes first, so its language tag is always subtitle stream 0
-    args = ["-i", inp, "-i", subtitle, "-map", "0:v", "-map", "0:a?", "-map", "1:s:0", "-map", "0:s?"]
+    args = ["-map", "0:v", "-map", "0:a?", "-map", "1:s:0", "-map", "0:s?"]
     if fmt == "mkv" and inp.lower().endswith(".mkv"):
         # Keep existing subtitle styles and attached fonts. Only encode the new track.
         args += ["-map", "0:t?", "-c", "copy", "-c:s:0", codec]
     else:
         args += ["-c", "copy", "-c:s", codec]
-    _run(args + ["-metadata:s:s:0", f"language={language}", out])
+    with tempfile.TemporaryDirectory(dir=out_dir) as stage:
+        _run(["-i", inp, "-i", _utf8_subtitles(subtitle, stage)] + args
+             + ["-metadata:s:s:0", f"language={language}", out])
     return {"video": _video_out(out, fmt)}
 
 
@@ -979,9 +982,36 @@ def _parse_srt_time(ts):
     return float(ts)
 
 
+def _read_subtitles(path):
+    """The text of a UTF-8 or UTF-16 subtitle file. Other encodings cannot be told apart, so they are refused."""
+    with open(path, "rb") as f:
+        data = f.read()
+    encoding = "utf-8-sig"
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        encoding = "utf-16"
+    elif b"\0" in data[:2]:  # UTF-16 without a byte order mark: the first character is always a plain one
+        encoding = "utf-16-be" if data[0] == 0 else "utf-16-le"
+    try:
+        text = data.decode(encoding)
+    except UnicodeDecodeError:
+        raise ValueError("could not read the subtitles because they are not UTF-8 or UTF-16: "
+                         "save the file as UTF-8 and try again") from None
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _utf8_subtitles(path, folder):
+    """FFmpeg drops each line that is not UTF-8 and still succeeds, so give it a copy that is."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in (".srt", ".vtt", ".ass", ".ssa"):
+        return path
+    copy = os.path.join(folder, f"subtitles{ext}")
+    with open(copy, "w", encoding="utf-8", newline="\n") as f:
+        f.write(_read_subtitles(path))
+    return copy
+
+
 def _parse_subtitles(path, keep_tags=False):
-    with open(path, encoding="utf-8-sig", errors="replace") as f:
-        raw = f.read()
+    raw = _read_subtitles(path)
     cues = []
     blocks = re.split(r"\r?\n\r?\n+", raw.strip())
     for block in blocks:
@@ -1156,8 +1186,7 @@ def video_subtitle_burn_in(inp, s, out_dir, subtitle=None):
     out = os.path.join(out_dir, "subtitled.mp4")
     sound = ["-c:a", "copy"] if info["audio_codec"] == "aac" else ["-c:a", "aac", "-b:a", "192k"]
     if sub_path:
-        with open(sub_path, encoding="utf-8-sig", errors="replace") as f:
-            empty = f.read().strip() in ("", "WEBVTT")
+        empty = _read_subtitles(sub_path).strip() in ("", "WEBVTT")
         cues = _parse_subtitles(sub_path, keep_tags=True)
         if empty and subtitle:      # nobody speaks: the video is already right
             _run(["-i", inp, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy"] + sound + ["-movflags", "+faststart", out])
