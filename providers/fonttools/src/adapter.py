@@ -52,6 +52,9 @@ def glyphs_to_svg(inp, s, out_dir):
     text = str(s.get("text", "ABC")) or "A"
     with TTFont(inp) as font:
         cmap = font.getBestCmap() or {}
+        missing = "".join(ch for ch in dict.fromkeys(text) if ord(ch) not in cmap)
+        if missing:  # a box would be drawn in their place
+            raise ValueError(f"the font does not have these characters: {missing!r}. Use a font that has them")
         glyph_set = font.getGlyphSet()
         upm = int(font["head"].unitsPerEm) if "head" in font else 1000
         asc = int(font["hhea"].ascent) if "hhea" in font else round(upm * 0.8)
@@ -61,7 +64,7 @@ def glyphs_to_svg(inp, s, out_dir):
         paths = []
         cursor_x = 0
         for ch in text:
-            gname = cmap.get(ord(ch)) or ".notdef"
+            gname = cmap[ord(ch)]
             if gname in glyph_set:
                 pen = SVGPathPen(glyph_set)
                 glyph_set[gname].draw(pen)

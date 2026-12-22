@@ -50,6 +50,11 @@ class SvglibTests(unittest.TestCase):
             "inputs": {"vector": {"path": path, "format": "svg"}}, "output_dir": self.tmp,
         }})[0]
 
+    def test_characters_the_font_lacks_are_refused(self):
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="50"><text x="5" y="30">%s</text></svg>'
+        self.assertIn("cannot draw these characters: '\u0141\u20b9'", self.convert_text(svg % "\u20b9 \u0141")["error"]["message"])
+        self.assertIn("result", self.convert_text(svg % "Caf\u00e9 \u20ac9 \u2013 \u25a0 a\u202fb\u200b"))
+
     def test_sizes_unsized_svg_to_its_content(self):
         rect = '<rect x="10" y="10" width="200" height="100"/>'
         for attrs, size in (("", (210, 110)), ('width="200"', (150, 82.5)), ('height="100"', (157.5, 75))):

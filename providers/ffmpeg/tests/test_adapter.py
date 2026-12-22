@@ -321,6 +321,12 @@ class FFmpegAdapterTests(unittest.TestCase):
                                                   "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"])
                 self.assertGreater(max(pixels), 200)
 
+    def test_text_overlay_refuses_characters_the_font_lacks(self):
+        res = self.invoke("video.composite.text-overlay@1", "video", self.video, {"text": "Caf\u00e9\n\u00a35 \U000f0000"})
+        self.assertIn("cannot draw these characters: '\\U000f0000'", res["error"]["message"])
+        res = self.invoke("video.composite.text-overlay@1", "video", self.video, {"text": "Caf\u00e9\n\u00a35\u200d"})
+        self.assertIn("result", res)
+
     def test_add_subtitle_track(self):
         srt = os.path.join(self.tmp, "track.srt")
         with open(srt, "w", encoding="utf-8") as f:

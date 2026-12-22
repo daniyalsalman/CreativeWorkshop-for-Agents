@@ -12,9 +12,11 @@ import struct
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import zipfile
 
 import imageio_ffmpeg
+from fontTools.ttLib import TTFont
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
 import camera  # noqa: E402
@@ -885,6 +887,18 @@ def _system_font():
     return None
 
 
+def _require_font_chars(text, path):
+    """drawtext uses this one font and draws a box for each character it lacks."""
+    with TTFont(path, fontNumber=0) as font:
+        cmap = font.getBestCmap() or {}
+    # line breaks, joiners and emoji style marks are not drawn themselves
+    missing = "".join(c for c in dict.fromkeys(text) if ord(c) not in cmap
+                      and unicodedata.category(c) not in ("Cc", "Cf") and not "\ufe00" <= c <= "\ufe0f")
+    if missing:
+        raise ValueError(f"the font on this computer ({os.path.basename(path)}) cannot draw these characters: "
+                         f"{missing!r}. Use other text")
+
+
 def _ff_escape(text):
     return str(text).replace("\\", "\\\\").replace(":", "\\:").replace("'", r"\'\''")
 
@@ -960,6 +974,7 @@ def video_composite_text_overlay(inp, s, out_dir):
     parts = [f"text='{text}'", "expansion=none", f"fontsize={size}", f"fontcolor={color}", f"x={x_expr}", f"y={y_expr}"]
     font = _system_font()
     if font:
+        _require_font_chars(str(s.get("text", "Sample Title")), font)
         ff_font = font.replace("\\", "/").replace(":", "\\:")
         parts.insert(0, f"fontfile='{ff_font}'")
     if box_color:

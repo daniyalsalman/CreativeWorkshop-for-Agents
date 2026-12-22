@@ -4,12 +4,46 @@ import json
 import logging
 import os
 import sys
+import unicodedata
 
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfgen import textobject
 from xhtml2pdf import pisa
 
 logging.getLogger("xhtml2pdf").setLevel(logging.ERROR)
 
 PROVIDER = "xhtml2pdf"
+
+
+_missing = set()
+_format_text = textobject.PDFTextObject._formatText
+
+
+def _checked_format(self, text):
+    """ReportLab prints a black box for each character its font lacks; note them so the run can stop instead."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8")
+    font = pdfmetrics.getFont(self._fontname)
+    if not getattr(font, "shapable", False):  # shaped text carries a position for every character
+        # Every kind of space looks the same, and joiners and emoji style marks are not drawn themselves
+        text = "".join(" " if unicodedata.category(c) == "Zs" else c for c in text
+                       if unicodedata.category(c) != "Cf" and not "\ufe00" <= c <= "\ufe0f")
+    if font._dynamicFont:
+        _missing.update(c for c in text if ord(c) not in font.face.charToGlyph and unicodedata.category(c) not in ("Cc", "Cf"))
+    elif not font._multiByte:
+        for c in set(text) - {"\u25a0"}:
+            (used, code), = pdfmetrics.unicode2T1(c, [font] + font.substitutionFonts)
+            if used is font._notdefFont and code == font._notdefChar:
+                _missing.add(c)
+    return _format_text(self, text)
+
+
+textobject.PDFTextObject._formatText = _checked_format
+
+
+def _require_drawn():
+    if _missing:
+        raise ValueError(f"the PDF fonts cannot draw these characters: {''.join(sorted(_missing))!r}. Remove them, or embed a font that has them with @font-face and a data:font/ttf URL")
 
 
 def html_to_pdf(inp, s, out_dir):
@@ -20,10 +54,12 @@ def html_to_pdf(inp, s, out_dir):
     except LookupError:  # would otherwise be reported as an unimplemented capability
         raise ValueError(f"unknown encoding {enc!r}, use a name such as utf-8, utf-16 or latin-1") from None
     out = os.path.join(out_dir, "document.pdf")
+    _missing.clear()
     with open(out, "wb") as dst:
         status = pisa.CreatePDF(html_text, dest=dst, encoding=enc)
     if status.err:
         raise RuntimeError(f"HTML to PDF rendering reported {status.err} error(s)")
+    _require_drawn()
     return {"document": {"path": out, "format": "pdf",
                          "props": {"format": "pdf", "bytes": os.path.getsize(out)}}}
 

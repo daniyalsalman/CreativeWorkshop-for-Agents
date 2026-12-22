@@ -1,4 +1,5 @@
 """Provider tests for xhtml2pdf adapter."""
+import base64
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
+FONT = os.path.join(ROOT, "conformance", "fixtures", "font", "sample.ttf")
 HTML = os.path.join(ROOT, "conformance", "fixtures", "document", "sample.html")
 
 
@@ -34,6 +36,28 @@ class Xhtml2PdfTests(unittest.TestCase):
         with open(doc["path"], "rb") as f:
             self.assertTrue(f.read(5).startswith(b"%PDF-"))
         self.assertGreater(doc["props"]["bytes"], 500)
+
+    def convert(self, html):
+        path = os.path.join(self.tmp, "page.html")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(html)
+        return self.call({"method": "invoke", "params": {
+            "capability": "document.convert.html-to-pdf@1", "settings": {},
+            "inputs": {"document": {"path": path, "format": "html"}}, "output_dir": self.tmp,
+        }})[0]
+
+    def test_characters_the_font_lacks_are_refused(self):
+        res = self.convert("<h1>\u20b9500</h1><p>Caf\u00e9 \u0141</p>")
+        self.assertIn("cannot draw these characters: '\u0141\u20b9'", res["error"]["message"])
+        self.assertIn("result", self.convert("<ul><li>Caf\u00e9 \u00a35 \u20ac9 \u2013 \u201cok\u201d\u2026 \u25a0 a\u202fb\u200b \u2764\ufe0f</li></ul>"))
+
+    def test_embedded_font_is_used(self):
+        with open(FONT, "rb") as f:
+            font = base64.b64encode(f.read()).decode()
+        style = "<style>@font-face{font-family:Own;src:url(data:font/ttf;base64,%s)} p{font-family:Own}</style>" % font
+        self.assertIn("result", self.convert(style + "<p>Creative</p>"))
+        res = self.convert(style + "<p>Caf\u00e9</p>")
+        self.assertIn("cannot draw these characters: '\u00e9'", res["error"]["message"])
 
     def test_names_an_unknown_encoding(self):
         error = self.call({"method": "invoke", "params": {

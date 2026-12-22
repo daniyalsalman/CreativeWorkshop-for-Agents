@@ -125,6 +125,8 @@ class FontToolsTests(unittest.TestCase):
         svg = self.invoke("font.convert.glyphs-to-svg@1", settings={"text": "AB"})["result"]["outputs"]["vector"]
         with open(svg["path"], encoding="utf-8") as f:
             self.assertIn("<path", f.read())
+        boxes = self.invoke("font.convert.glyphs-to-svg@1", settings={"text": "A\u4f60B\u597d"})
+        self.assertIn("does not have these characters: '\u4f60\u597d'", boxes["error"]["message"])
 
         static = self.invoke("font.instance.static@1", settings={"axes": "wght=600"})["result"]["outputs"]["font"]
         self.assertTrue(os.path.isfile(static["path"]))
