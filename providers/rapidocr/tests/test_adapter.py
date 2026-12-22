@@ -7,7 +7,7 @@ from unittest import mock
 
 import fitz
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import ExifTags, Image, ImageDraw, ImageFont
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import adapter  # noqa: E402
@@ -62,6 +62,24 @@ class TestRapidOcrAdapter(unittest.TestCase):
         finally:
             doc.close()
         self.assertIn("HELLO", extracted.upper())
+
+    def test_boxes_of_a_tagged_photo_fit_the_upright_picture(self):
+        results = []
+        for orientation, stored in ((1, None), (6, Image.Transpose.ROTATE_90), (3, Image.Transpose.ROTATE_180)):
+            path = os.path.join(self.tmp.name, f"photo{orientation}.png")
+            exif = Image.Exif()
+            exif[ExifTags.Base.Orientation] = orientation
+            with Image.open(self.img) as im:
+                (im if stored is None else im.transpose(stored)).save(path, exif=exif)
+            result = adapter.invoke({
+                "capability": "image.analyze.text@1", "inputs": {"image": {"path": path}},
+                "settings": {"format": "json"}, "output_dir": self.tmp.name,
+            })
+            with open(result["outputs"]["result"]["path"], encoding="utf-8") as f:
+                results.append(json.load(f)["lines"])
+        self.assertTrue(results[0])
+        self.assertEqual(results[1], results[0])
+        self.assertEqual(results[2], results[0])
 
     def test_searchable_pdf_text_on_rotated_page(self):
         rotated = os.path.join(self.tmp.name, "rotated.png")

@@ -9,13 +9,28 @@ import sys
 from importlib.metadata import version
 
 import vtracer
+from PIL import ExifTags, Image, ImageOps
 
 CURVES = {"smooth": "spline", "polygon": "polygon", "pixel": "pixel"}
 
 
+def _upright(path, folder):
+    """vtracer ignores the EXIF orientation tag phones write, so hand it a turned copy of a tagged photo."""
+    try:
+        with Image.open(path) as im:
+            if im.getexif().get(ExifTags.Base.Orientation, 1) == 1:
+                return path
+            turned = ImageOps.exif_transpose(im)
+    except (OSError, Image.DecompressionBombError):     # leave unreadable and huge files to vtracer
+        return path
+    copy = os.path.join(folder, "upright.png")
+    (turned.convert("RGB") if turned.mode == "CMYK" else turned).save(copy)
+    return copy
+
+
 def trace(params):
     s = params.get("settings", {})
-    source = params["inputs"]["image"]["path"]
+    source = _upright(params["inputs"]["image"]["path"], params["output_dir"])
     target = os.path.join(params["output_dir"], "vector.svg")
     config = vtracer.Config(
         clustering="binary" if s["palette"] == "black-and-white" else "color-cluster",

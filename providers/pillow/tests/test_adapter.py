@@ -85,6 +85,29 @@ class Adapter(unittest.TestCase):
                 out = self.invoke(capability, settings, path=photo)["result"]["outputs"]["image"]
                 self.assertEqual(_open_copy(out["path"]).size, size)
 
+    def test_exif_orientation_is_applied_to_reports_and_frames(self):
+        exif = Image.Exif()
+        exif[274] = 6  # stored 40x20, shown 20x40
+        photo, frames = os.path.join(self.dir, "photo.jpg"), os.path.join(self.dir, "frames.zip")
+        Image.new("RGB", (40, 20), "red").save(photo, exif=exif)
+        with zipfile.ZipFile(frames, "w") as zf:
+            zf.write(photo, "1.jpg")
+        props = self.invoke("image.analyze.properties@1", path=photo)["result"]["outputs"]["properties"]["props"]
+        self.assertEqual((props["width"], props["height"], props["source_format"]), (20, 40, "jpeg"))
+        histogram = self.invoke("image.analyze.histogram@1", path=photo)["result"]["outputs"]["histogram"]["path"]
+        with open(histogram, encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertEqual((data["width"], data["height"]), (20, 40))
+        archive = self.invoke("image.animated.extract-frames@1", {"format": "png"}, photo)["result"]["outputs"]["archive"]
+        with zipfile.ZipFile(archive["path"]) as zf, Image.open(io.BytesIO(zf.read("frame_0001.png"))) as im:
+            self.assertEqual(im.size, (20, 40))
+        for capability, port in (("image.animated.assemble@1", "image"), ("animation.sprite.pack@1", "sprite_sheet")):
+            with self.subTest(capability=capability):
+                out = self.call({"method": "invoke", "params": {
+                    "capability": capability, "settings": {}, "inputs": {"frames": {"path": frames}},
+                    "output_dir": self.dir}})[0]["result"]["outputs"][port]
+                self.assertEqual((out["props"]["width"], out["props"]["height"]), (20, 40))
+
     def test_describe_lists_bindings(self):
         result = self.call({"method": "describe"})[0]["result"]
         self.assertEqual(result["provider"], "pillow")

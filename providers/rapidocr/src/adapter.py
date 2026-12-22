@@ -5,7 +5,7 @@ import sys
 
 import fitz
 import numpy as np
-from PIL import Image
+from PIL import ExifTags, Image, ImageOps
 from rapidocr_onnxruntime import RapidOCR
 
 _OCR = None
@@ -19,13 +19,20 @@ def _engine():
 
 
 def _load(path):
-    """The engine reads CMYK as RGBA and clips 16-bit grey to white, so hand it those as 8-bit."""
+    """Hand the engine what it misreads as an upright 8-bit image.
+
+    It ignores the EXIF orientation tag, so boxes would not fit what viewers show, reads CMYK as RGBA,
+    and clips 16-bit grey to white.
+    """
     with Image.open(path) as im:
+        tagged = im.getexif().get(ExifTags.Base.Orientation, 1) != 1
+        if tagged:
+            im = ImageOps.exif_transpose(im)
         if im.mode == "CMYK":
             return im.convert("RGB")
         if im.mode.startswith("I;16"):
             return Image.fromarray((np.asarray(im) >> 8).astype(np.uint8))
-    return path
+        return im if tagged else path
 
 
 def _run_ocr(image_input, min_confidence):

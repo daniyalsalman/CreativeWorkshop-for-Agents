@@ -750,7 +750,6 @@ def geometry_slice(image, s, output_dir):
 
 
 def web_icon_set(image, s, output_dir):
-    ImageOps.exif_transpose(image, in_place=True)
     image = _to_8bit(image)
     if _has_alpha(image) and image.mode not in ("LA", "RGBA"):
         image = image.convert("LA" if image.mode in ("1", "L") else "RGBA")
@@ -793,7 +792,7 @@ def animated_extract_frames(inp_path, s, output_dir):
         limit = min(total, max_frames) if max_frames > 0 else total
         for idx in range(limit):
             im.seek(idx)
-            frame = _to_8bit(im).convert("RGBA")
+            frame = _to_8bit(ImageOps.exif_transpose(im)).convert("RGBA")
             duration = int(im.info.get("duration", 100))
             buf = io.BytesIO()
             frame.save(buf, fmt.upper())
@@ -906,7 +905,7 @@ def _load_frames_from_zip(zip_path):
         for name in names:
             with Image.open(io.BytesIO(zf.read(name))) as im:
                 im.load()
-                frames.append((os.path.basename(name), _to_8bit(im).convert("RGBA")))
+                frames.append((os.path.basename(name), _to_8bit(ImageOps.exif_transpose(im)).convert("RGBA")))
     if not frames:
         raise ValueError("ZIP archive contains no image frames")
     return frames
@@ -1200,9 +1199,9 @@ def invoke(params):
     if capability not in IMAGE_TO_IMAGE and capability not in SPECIAL:
         raise LookupError(capability)
     image = _open(params["inputs"]["image"])
-    if capability in IMAGE_TO_IMAGE or capability in ("image.format.convert", "image.geometry.slice"):
-        # The outputs carry no orientation tag, so turn the pixels the way viewers show them.
-        image = ImageOps.exif_transpose(image)
+    source_format = (image.format or "").lower()
+    # The outputs carry no orientation tag, so turn the pixels the way viewers show them.
+    image = ImageOps.exif_transpose(image)
     keeps_depth = capability in KEEPS_16_BIT or (
         capability == "image.format.convert" and settings["format"] in ("png", "tiff")) or (
         capability == "image.geometry.slice" and settings.get("format", "png") == "png")
@@ -1229,7 +1228,7 @@ def invoke(params):
         return {"outputs": {"archive": web_icon_set(image, settings, output_dir)}}
 
     if capability == "image.analyze.properties":
-        props = _props(image, (image.format or "").lower())
+        props = _props(image, source_format)
         props["source_format"] = props.pop("format")
         path = os.path.join(output_dir, "properties.json")
         with open(path, "w", encoding="utf-8") as f:

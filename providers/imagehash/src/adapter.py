@@ -4,7 +4,7 @@ import os
 import sys
 
 import imagehash
-from PIL import Image
+from PIL import Image, ImageOps
 
 PROVIDER = "imagehash"
 
@@ -29,7 +29,7 @@ def perceptual_hash(inp, s, out_dir):
         raise ValueError("hash_size must be 4, 8, 16 or 32 for wavelet hashing")
     with Image.open(inp) as im:
         im.load()
-        im = _to_8bit(im)
+        im = _to_8bit(ImageOps.exif_transpose(im))      # hash a photo the way viewers show it
         if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info:
             # hashing drops alpha, so flatten onto grey to keep black and white artwork visible
             rgba = im.convert("RGBA")

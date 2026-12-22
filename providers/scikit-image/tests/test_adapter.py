@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from PIL import Image, ImageDraw
+from PIL import ExifTags, Image, ImageDraw, ImageOps
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
@@ -50,6 +50,31 @@ class ScikitImageTests(unittest.TestCase):
 
         pw = self.invoke("image.geometry.perspective@1", {"corners": "", "width": 120, "height": 80})["result"]["outputs"]["image"]
         self.assertEqual((pw["props"]["width"], pw["props"]["height"]), (120, 80))
+
+    def test_tagged_photos_are_read_upright(self):
+        stored = Image.new("RGBA", (48, 32), (200, 40, 40, 255))
+        ImageDraw.Draw(stored).rectangle((0, 0, 20, 9), fill=(20, 60, 220, 128))
+        requests = []
+        for orientation in range(1, 9):
+            tagged, upright = (os.path.join(self.tmp, f"{name}{orientation}.png") for name in ("tagged", "upright"))
+            exif = Image.Exif()
+            exif[ExifTags.Base.Orientation] = orientation
+            stored.save(tagged, exif=exif)
+            with Image.open(tagged) as im:
+                ImageOps.exif_transpose(im).save(upright)
+            requests.append(("image.analyze.compare@1", {"reference": upright}))
+        requests += [(f"image.{name}@1", {}) for name in ("filter.denoise", "filter.edge-detect", "geometry.perspective")]
+        responses = self.call(*({"method": "invoke", "params": {
+            "capability": cap, "settings": settings, "output_dir": tempfile.mkdtemp(dir=self.tmp),
+            "inputs": {"image": {"path": os.path.join(self.tmp, f"tagged{min(i, 8)}.png"), "format": "png"}},
+        }} for i, (cap, settings) in enumerate(requests, start=1)))
+        for orientation, response in enumerate(responses[:8], start=1):
+            with self.subTest(orientation=orientation):
+                self.assertTrue(response["result"]["outputs"]["report"]["props"]["identical"])
+        for (cap, _), response in zip(requests[8:], responses[8:]):
+            with self.subTest(cap=cap):
+                props = response["result"]["outputs"]["image"]["props"]
+                self.assertEqual((props["width"], props["height"]), (32, 48))
 
     def test_cmyk_jpeg_is_not_read_as_transparent(self):
         path = os.path.join(self.tmp, "cmyk.jpg")

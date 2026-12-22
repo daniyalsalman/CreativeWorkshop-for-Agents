@@ -5,15 +5,25 @@ import sys
 
 import numpy as np
 import skimage
-from PIL import Image
+from PIL import ExifTags, Image
 from skimage import color, feature, filters, io, measure, metrics, restoration, transform, util
 
 PROVIDER = "scikit-image"
+# Phones often store a photo sideways with an EXIF orientation tag; these turn it the way viewers show it.
+UPRIGHT = {
+    2: lambda a: a[:, ::-1],
+    3: lambda a: a[::-1, ::-1],
+    4: lambda a: a[::-1],
+    5: lambda a: a.swapaxes(0, 1),
+    6: lambda a: np.rot90(a, 3),
+    7: lambda a: a.swapaxes(0, 1)[::-1, ::-1],
+    8: lambda a: np.rot90(a),
+}
 
 
 def _load_rgb(path):
     arr = io.imread(path)
-    alpha = None
+    alpha = turn = None
     if arr.ndim == 2 or (arr.ndim == 3 and arr.dtype == np.uint8):
         with Image.open(path) as im:
             if im.mode == "CMYK":  # four channels, but the last is black ink, not alpha
@@ -25,6 +35,7 @@ def _load_rgb(path):
                     alpha = arr != im.info["transparency"] * scale
                 else:
                     arr = np.asarray(im.convert("RGBA"))
+            turn = UPRIGHT.get(im.getexif().get(ExifTags.Base.Orientation))
     if arr.ndim == 2:
         rgb = color.gray2rgb(arr)
     elif arr.shape[2] == 2:
@@ -35,6 +46,8 @@ def _load_rgb(path):
         rgb = arr[:, :, :3]
     else:
         rgb = arr[:, :, :3]
+    if turn:
+        rgb, alpha = turn(rgb), None if alpha is None else turn(alpha)
     return util.img_as_float(rgb), None if alpha is None else util.img_as_float(alpha)
 
 
