@@ -75,6 +75,49 @@ class PyMuPdfTests(unittest.TestCase):
                         self.assertEqual(doc.get_toc(), [[1, "[redacted]", 1]])
                         self.assertEqual(doc.metadata["title"], "")
 
+    def test_redacts_link_and_bookmark_addresses(self):
+        source = os.path.join(self.tmp, "links.pdf")
+        area = fitz.Rect(72, 60, 150, 76)
+        with fitz.open() as doc:
+            page = doc.new_page()
+            page.insert_text((72, 72), "Email me")
+            for uri in ("mailto:jane.roe@example.com", "https://example.com/?q=jane%2Eroe", "https://example.com/ok"):
+                page.insert_link({"kind": fitz.LINK_URI, "from": area, "uri": uri})
+            page.insert_link({"kind": fitz.LINK_GOTOR, "from": area, "file": "jane.roe.pdf", "page": 0})
+            doc.set_toc([[1, "Contact", 1, {"kind": fitz.LINK_URI, "uri": "mailto:jane.roe@example.com"}],
+                         [1, "Start", 1]])
+            doc.save(source)
+        res = self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.redact@1", "settings": {"terms": "Jane.Roe"},
+            "inputs": {"document": {"path": source}}, "output_dir": self.tmp,
+        }})[0]["result"]["outputs"]["document"]
+        self.assertEqual(res["props"]["redactions"], 4)
+        with fitz.open(res["path"]) as doc:
+            self.assertEqual([link["uri"] for link in doc[0].get_links()], ["https://example.com/ok"])
+            contact, start = doc.get_toc(simple=False)
+            self.assertEqual((contact[1], contact[3].get("uri")), ("Contact", None))
+            self.assertEqual(start[1:3], ["Start", 1])
+            objects = "".join(doc.xref_object(x) for x in range(1, doc.xref_length()))
+        self.assertNotIn("roe", objects)
+
+    def test_refuses_terms_when_files_are_attached(self):
+        embedded, pinned = os.path.join(self.tmp, "embedded.pdf"), os.path.join(self.tmp, "pinned.pdf")
+        with fitz.open() as doc:
+            doc.new_page()
+            doc.embfile_add("notes.txt", b"SECRET")
+            doc.save(embedded)
+        with fitz.open() as doc:
+            doc.new_page().add_file_annot((72, 72), b"SECRET", "notes.txt")
+            doc.save(pinned)
+        for source in (embedded, pinned):
+            with self.subTest(source=os.path.basename(source)):
+                by_term, by_box = self.call(*({"method": "invoke", "params": {
+                    "capability": "document.pdf.redact@1", "settings": settings,
+                    "inputs": {"document": {"path": source}}, "output_dir": tempfile.mkdtemp(dir=self.tmp),
+                }} for settings in ({"terms": "SECRET"}, {"terms": "", "box": "300,300,350,350"})))
+                self.assertIn("files attached", by_term["error"]["message"])
+                self.assertIn("result", by_box)
+
     def test_compress_and_to_svg(self):
         comp = self.call({"method": "invoke", "params": {
             "capability": "document.pdf.compress@1",

@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import sys
+from urllib.parse import unquote
 
 import fitz
 
@@ -42,6 +43,17 @@ def _clear_value(doc, xref):
         xref = int(value.split()[0]) if kind == "xref" else 0
 
 
+def _destination(link):
+    """Where a link or bookmark leads, also decoded, since an address may be written as jane%20roe."""
+    places = [str(link[k]) for k in ("uri", "file") if link.get(k)]
+    return places + [unquote(p) for p in places]
+
+
+def _has_attachments(doc):
+    return doc.embfile_count() > 0 or any(
+        a.type[0] == fitz.PDF_ANNOT_FILE_ATTACHMENT for page in doc for a in page.annots())
+
+
 def pdf_redact(inp, s, out_dir):
     terms = [t.strip() for t in str(s.get("terms") or "").split(",") if t.strip()]
     box_str = str(s.get("box") or "").strip()
@@ -64,6 +76,9 @@ def pdf_redact(inp, s, out_dir):
         page_count = len(doc)
         if rect is not None and not 0 <= page_num <= page_count:
             raise ValueError(f"box page {page_num} out of bounds for {page_count}-page PDF")
+        if terms and _has_attachments(doc):
+            raise ValueError("this PDF has files attached, which cannot be searched for the terms; "
+                             "remove the attachments and try again")
         for idx, page in enumerate(doc, start=1):
             changed = boxed = False
             for term in terms:
@@ -79,6 +94,10 @@ def pdf_redact(inp, s, out_dir):
                 changed = boxed = True
             if changed:
                 page.apply_redactions()
+            for link in page.get_links():
+                if mentions(*_destination(link)):
+                    page.delete_link(link)
+                    redactions += 1
             # Notes and form values are stored outside the page text, so redaction marks leave them in place.
             redactions += _drop(page.first_annot, page.delete_annot, lambda a: (
                 mentions(*a.info.values()) or (boxed and rect.intersects(a.rect))))
@@ -87,9 +106,12 @@ def pdf_redact(inp, s, out_dir):
             for xref in doomed:
                 _clear_value(doc, xref)
             redactions += _drop(page.first_widget, page.delete_widget, lambda w: w.xref in doomed)
-        for i, entry in enumerate(doc.get_toc()):
-            if mentions(entry[1]):
+        for i, (_, title, _, target) in enumerate(doc.get_toc(simple=False)):
+            if mentions(title):
                 doc.set_toc_item(i, title="[redacted]")
+                redactions += 1
+            if mentions(*_destination(target)):
+                doc.set_toc_item(i, kind=fitz.LINK_NONE)
                 redactions += 1
         hidden = {k: "" for k, v in doc.metadata.items() if k not in ("format", "encryption") and mentions(v)}
         if hidden:
