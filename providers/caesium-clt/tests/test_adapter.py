@@ -3,10 +3,12 @@ import base64
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
@@ -22,6 +24,12 @@ ROTATED_JPEG = (
     "AAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl"
     "8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmq"
     "srO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD5/ooooA//2Q=="
+)
+ALPHA_WEBP = (      # 8x8, transparent, with a colour profile and an orientation tag
+    "UklGRiwBAABXRUJQVlA4WAoAAAA4AAAABwAABwAASUNDUIQAAAAAAAAAAAAAAAAAAAAAAAAAUkdCIFhZWiAAAAAAAAAAAAAAAABhY3Nw"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAABBTFBIDQAAAAEP8K3/iIgw/xH9jwcAVlA4IEoAAADwAgCdASoIAAgAAMASJagCdLoB+AH4gTAC3/wQ7Co00ABh"
+    "e3pH/++D6Udwj8ft/vi//HF/98Av/xnOy7/fAL/8Z1/lSH/ykQAAAEVYSUYaAAAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAA="
 )
 
 sys.path.insert(0, os.path.dirname(ADAPTER))
@@ -63,6 +71,51 @@ class CaesiumTests(unittest.TestCase):
         }})[0]["result"]["outputs"]["image"]
         self.assertEqual(gif["format"], "gif")
         self.assertTrue(os.path.isfile(gif["path"]))
+
+    def compress(self, path, capability, settings):
+        out = self.call({"method": "invoke", "params": {
+            "capability": capability, "settings": settings, "inputs": {"image": {"path": path}},
+            "output_dir": tempfile.mkdtemp(dir=self.tmp)}})[0]["result"]["outputs"]["image"]["path"]
+        with open(out, "rb") as f:
+            return f.read()
+
+    RUNS = (("image.compress.lossy@1", {"quality": 60}), ("image.compress.lossy@1", {"max_size": 3000}),
+            ("image.compress.lossy@1", {"quality": 60, "keep_metadata": True}), ("image.compress.optimize@1", {}))
+
+    def test_png_keeps_its_colour_profile(self):
+        def chunk(name, data):
+            return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+        icc = (bytes(16) + b"RGB XYZ " + bytes(12) + b"acsp").ljust(132, b"\0")
+        rows = b"".join(b"\0" + bytes(v for x in range(32) for v in (x * 8, y * 8, 60)) for y in range(32))
+        path = os.path.join(self.tmp, "wide.png")
+        with open(path, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 32, 32, 8, 2, 0, 0, 0))
+                    + chunk(b"iCCP", b"icc\0\0" + zlib.compress(icc)) + chunk(b"IDAT", zlib.compress(rows))
+                    + chunk(b"IEND", b""))
+        for capability, settings in self.RUNS:
+            with self.subTest(capability=capability, settings=settings):
+                chunks = adapter._chunks(self.compress(path, capability, settings))
+                names = [name for name, _ in chunks]
+                self.assertEqual(names.count(b"iCCP"), 1)
+                self.assertLess(names.index(b"iCCP"), min(names.index(n) for n in names if n in (b"PLTE", b"IDAT")))
+                profile = dict(chunks)[b"iCCP"]
+                self.assertEqual(zlib.decompress(profile[profile.index(b"\0", 8) + 2:-4]), icc)
+
+    def test_transparent_webp_stays_readable_with_its_profile(self):
+        path = os.path.join(self.tmp, "wide.webp")
+        with open(path, "wb") as f:
+            f.write(base64.b64decode(ALPHA_WEBP))
+        for capability, settings in self.RUNS:
+            with self.subTest(capability=capability, settings=settings):
+                data = self.compress(path, capability, settings)
+                self.assertEqual(struct.unpack_from("<I", data, 4)[0], len(data) - 8)
+                (first, header), (second, _), *rest = adapter._chunks(data)
+                self.assertEqual((first, second), (b"VP8X", b"ICCP"))      # the only order decoders accept
+                self.assertEqual(header[12:18], b"\7\0\0\7\0\0")           # 8x8, stored minus one
+                has_exif = any(name == b"EXIF" for name, _ in rest)
+                self.assertEqual(header[8], 0x20 | 0x10 | 0x08 * has_exif)  # profile, transparency, metadata
+                self.assertEqual(has_exif or not settings.get("keep_metadata"), True)
 
     def test_unreadable_input_is_named(self):
         with open(IMG, "rb") as f:

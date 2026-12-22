@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from PIL import ExifTags, Image, ImageDraw, ImageOps
+from PIL import ExifTags, Image, ImageCms, ImageDraw, ImageOps
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
@@ -75,6 +75,18 @@ class ScikitImageTests(unittest.TestCase):
             with self.subTest(cap=cap):
                 props = response["result"]["outputs"]["image"]["props"]
                 self.assertEqual((props["width"], props["height"]), (32, 48))
+
+    def test_filters_keep_the_colour_profile(self):
+        rgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+        cmyk = rgb[:16] + b"CMYK" + rgb[20:]
+        for mode, icc, expected in (("RGB", rgb, rgb), ("RGBA", rgb, rgb), ("CMYK", cmyk, None), ("RGB", None, None)):
+            path = os.path.join(self.tmp, "photo.tiff")
+            Image.new(mode, (32, 32), (200, 40, 40, 128)[:len(mode)]).save(path, icc_profile=icc)
+            for capability in ("image.filter.denoise@1", "image.geometry.perspective@1"):
+                with self.subTest(mode=mode, tagged=bool(icc), capability=capability):
+                    out = self.invoke(capability, path=path)["result"]["outputs"]["image"]["path"]
+                    with Image.open(out) as im:
+                        self.assertEqual(im.info.get("icc_profile"), expected)
 
     def test_cmyk_jpeg_is_not_read_as_transparent(self):
         path = os.path.join(self.tmp, "cmyk.jpg")

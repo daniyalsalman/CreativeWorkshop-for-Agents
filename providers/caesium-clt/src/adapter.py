@@ -6,6 +6,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import zlib
 
 PROVIDER = "caesium-clt"
 
@@ -31,6 +32,72 @@ def _png_size(path):
     if head[:8] == b"\x89PNG\r\n\x1a\n":
         return struct.unpack(">II", head[16:24])
     return None
+
+
+def _chunks(data):
+    """Split a PNG or WebP file into its chunks, each a (name, whole chunk) pair."""
+    png = data[:8] == b"\x89PNG\r\n\x1a\n"
+    if not png and (data[:4] != b"RIFF" or data[8:12] != b"WEBP"):
+        return []
+    found, at = [], 8 if png else 12
+    while at + 8 <= len(data):
+        if png:
+            size, name = struct.unpack_from(">I4s", data, at)
+            end = at + 12 + size
+        else:
+            name, size = struct.unpack_from("<4sI", data, at)
+            end = at + 8 + size + size % 2
+        found.append((name, data[at:end]))
+        at = end
+    return found
+
+
+def _profile_chunk(path):
+    """The colour profile caesium drops from PNG and WebP. JPEG keeps its own."""
+    with open(path, "rb") as f:
+        return next((chunk for name, chunk in _chunks(f.read()) if name in (b"iCCP", b"ICCP")), b"")
+
+
+def _restore_profile(path, profile):
+    """Put the colour profile back, or wide-gamut photos look dull. The compressed pixels are not touched.
+
+    caesium also misplaces a profile it was told to keep in a transparent or animated WebP, which makes the file
+    unreadable, and does not announce the metadata it kept, so the WebP header is always written anew.
+    """
+    with open(path, "rb") as f:
+        data = f.read()
+    chunks = [(name, chunk) for name, chunk in _chunks(data) if name not in (b"iCCP", b"ICCP")]
+    if not chunks:
+        return
+    name, first = chunks[0]
+    if name == b"IHDR":
+        if not profile:
+            return
+        space = zlib.decompress(profile[profile.index(b"\0", 8) + 2:-4])[16:20]
+        if space != (b"GRAY" if first[17] in (0, 4) else b"RGB "):  # reduced to gray, which an RGB profile cannot describe
+            return
+        data = data[:8] + first + profile + b"".join(chunk for _, chunk in chunks[1:])
+    else:
+        kept = dict(chunks)
+        if name == b"VP8X":
+            size, alpha = first[12:18], first[8] >> 4 & 1
+        elif not profile:                           # a plain WebP holds nothing but the picture
+            return
+        else:
+            if name == b"VP8L":
+                bits = struct.unpack_from("<I", first, 9)[0]
+                width, height = bits & 0x3FFF, bits >> 14 & 0x3FFF
+            else:
+                width, height = ((side & 0x3FFF) - 1 for side in struct.unpack_from("<HH", first, 14))
+            size, alpha = width.to_bytes(3, "little") + height.to_bytes(3, "little"), 0
+        alpha |= b"ALPH" in kept or b"VP8L" in kept and kept[b"VP8L"][12] >> 4 & 1
+        flags = (bool(profile) << 5 | alpha << 4 | (b"EXIF" in kept) << 3 | (b"XMP " in kept) << 2
+                 | (b"ANIM" in kept) << 1)
+        body = (b"WEBPVP8X" + struct.pack("<II", 10, flags) + size + profile
+                + b"".join(chunk for name, chunk in chunks if name != b"VP8X"))
+        data = b"RIFF" + struct.pack("<I", len(body)) + body
+    with open(path, "wb") as f:
+        f.write(data)
 
 
 def _run_compress(inp, args, out_dir):
@@ -62,6 +129,7 @@ def _run_compress(inp, args, out_dir):
         ext = os.path.splitext(src)[1].lower().lstrip(".") or "png"
         out = os.path.join(out_dir, f"compressed.{ext}")
         shutil.move(src, out)
+        _restore_profile(out, _profile_chunk(inp))
     shutil.rmtree(stage, ignore_errors=True)
     fmt = "jpeg" if ext == "jpg" else ext
     before = os.path.getsize(inp)
@@ -82,7 +150,11 @@ def _run_compress(inp, args, out_dir):
 def compress_lossy(inp, s, out_dir):
     quality = int(s.get("quality", 78))
     max_size = int(s.get("max_size", 0))
-    args = ["--max-size", str(max_size)] if max_size > 0 else ["-q", str(quality)]
+    if max_size > 0:                    # leave room for the profile that is put back, and its WebP header
+        profile = _profile_chunk(inp)
+        args = ["--max-size", str(max(1, max_size - len(profile) - 18) if profile else max_size)]
+    else:
+        args = ["-q", str(quality)]
     args.append("--exif" if s.get("keep_metadata", False) else "--keep-orientation")
     return _run_compress(inp, args, out_dir)
 

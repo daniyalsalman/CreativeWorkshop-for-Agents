@@ -7,12 +7,20 @@ import sys
 import tempfile
 import unittest
 
-from PIL import Image
+from PIL import Image, ImageCms
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
 IMG = os.path.join(ROOT, "conformance", "fixtures", "image", "landscape.png")
 SPEC = os.path.join(ROOT, "conformance", "fixtures", "data", "sample.json")
+
+def _swapped_profile():
+    """An RGB profile whose red and green are swapped, so ignoring it is obvious."""
+    icc = bytearray(ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes())
+    tags = {bytes(icc[132 + 12 * i:136 + 12 * i]): 132 + 12 * i for i in range(int.from_bytes(icc[128:132], "big"))}
+    red, green = tags[b"rXYZ"], tags[b"gXYZ"]
+    icc[red + 4:red + 12], icc[green + 4:green + 12] = icc[green + 4:green + 12], icc[red + 4:red + 12]
+    return bytes(icc)
 
 
 class ColourScienceTests(unittest.TestCase):
@@ -88,6 +96,20 @@ class ColourScienceTests(unittest.TestCase):
             "inputs": {"image": {"path": photo, "format": "jpeg"}}, "output_dir": self.tmp,
         }})[0]["result"]["outputs"]["image"]
         self.assertEqual((out["props"]["width"], out["props"]["height"]), (20, 40))
+
+    def test_apply_lut_reads_colours_through_the_embedded_profile(self):
+        for mode, color, expected in (("RGB", (200, 30, 40), (30, 200, 40, 255)), ("RGBA", (200, 30, 40, 90), (30, 200, 40, 90)),
+                                      ("L", 90, (90, 90, 90, 255))):          # an RGB profile cannot describe gray pixels
+            with self.subTest(mode=mode):
+                photo = os.path.join(self.tmp, "wide.png")
+                Image.new(mode, (8, 8), color).save(photo, icc_profile=_swapped_profile())
+                out = self.call({"method": "invoke", "params": {
+                    "capability": "image.adjust.apply-lut@1", "settings": {"preset": "warm", "strength": 0.0},
+                    "inputs": {"image": {"path": photo}}, "output_dir": self.tmp,
+                }})[0]["result"]["outputs"]["image"]
+                with Image.open(out["path"]) as im:
+                    for got, want in zip(im.convert("RGBA").getpixel((4, 4)), expected):
+                        self.assertAlmostEqual(got, want, delta=2)
 
     def test_resampling_keeps_the_input_domain(self):
         source = os.path.join(self.tmp, "wide.cube")
