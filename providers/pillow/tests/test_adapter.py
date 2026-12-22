@@ -52,6 +52,23 @@ class Adapter(unittest.TestCase):
                           "inputs": {"image": {"path": path or self.rgba, "format": "png"}},
                           "output_dir": self.dir}})[0]
 
+    def test_transparent_pixels_become_white_in_jpeg_tiles(self):
+        logo = Image.new("RGBA", (64, 32), (255, 0, 0, 0))
+        logo.paste((255, 0, 0, 128), (32, 0, 64, 32))
+        path = self.png("logo.png", logo)
+        for fmt, ext in (("jpeg", "jpg"), ("png", "png"), ("webp", "webp")):
+            with self.subTest(format=fmt):
+                out = self.invoke("image.geometry.slice@1", {"columns": 2, "rows": 1, "format": fmt}, path=path)["result"]["outputs"]["archive"]
+                with zipfile.ZipFile(out["path"]) as zf:
+                    clear, half = (Image.open(io.BytesIO(zf.read(f"tile_r1_c{c}.{ext}"))) for c in (1, 2))
+                if fmt == "jpeg":
+                    for tile, want in ((clear, (255, 255, 255)), (half, (255, 127, 127))):
+                        for got, expected in zip(tile.getpixel((16, 16)), want):
+                            self.assertAlmostEqual(got, expected, delta=4)
+                else:
+                    self.assertEqual(clear.convert("RGBA").getpixel((16, 16))[3], 0)
+                    self.assertAlmostEqual(half.convert("RGBA").getpixel((16, 16))[3], 128, delta=2)
+
     def test_exif_orientation_is_applied_before_editing(self):
         exif = Image.Exif()
         exif[274] = 6  # stored 40x20, shown 20x40

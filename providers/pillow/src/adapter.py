@@ -78,15 +78,20 @@ def _props(image, fmt):
             "has_alpha": _has_alpha(image), "format": fmt}
 
 
-def _save(image, output_dir, fmt="png", quality=90, name="image"):
-    path = os.path.join(output_dir, f"{name}.{'jpg' if fmt == 'jpeg' else fmt}")
-    if fmt == "jpeg" and _has_alpha(image):
+def _for_jpeg(image):
+    """JPEG has no transparency: flatten it onto white and keep only modes JPEG can hold."""
+    if _has_alpha(image):
         background = Image.new("RGB", image.size, (255, 255, 255))
         rgba = image.convert("RGBA")
         background.paste(rgba, mask=rgba.getchannel("A"))
-        image = background
-    elif fmt == "jpeg" and image.mode not in ("RGB", "L"):
-        image = image.convert("RGB")
+        return background
+    return image if image.mode in ("RGB", "L") else image.convert("RGB")
+
+
+def _save(image, output_dir, fmt="png", quality=90, name="image"):
+    path = os.path.join(output_dir, f"{name}.{'jpg' if fmt == 'jpeg' else fmt}")
+    if fmt == "jpeg":
+        image = _for_jpeg(image)
     options = {"quality": quality} if fmt in ("jpeg", "webp") else {}
     image.save(path, fmt.upper(), **options)
     return {"path": path, "format": fmt, "props": _props(image, fmt)}
@@ -713,6 +718,8 @@ def geometry_slice(image, s, output_dir):
     fmt = str(s.get("format", "png")).lower()
     ext = "jpg" if fmt == "jpeg" else fmt
     out = os.path.join(output_dir, "tiles.zip")
+    if fmt == "jpeg":
+        image = _for_jpeg(image)
     w, h = image.size
     tiles = []
     with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -724,8 +731,6 @@ def geometry_slice(image, s, output_dir):
                 x1 = round((c_i + 1) * w / cols)
                 tile = image.crop((x0, y0, max(x0 + 1, x1), max(y0 + 1, y1)))
                 buf = io.BytesIO()
-                if fmt == "jpeg" and tile.mode not in ("RGB", "L"):
-                    tile = tile.convert("RGB")
                 tile.save(buf, fmt.upper())
                 name = f"tile_r{r_i + 1}_c{c_i + 1}.{ext}"
                 info = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
