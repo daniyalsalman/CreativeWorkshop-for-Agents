@@ -95,6 +95,43 @@ class TestPiexifAdapter(unittest.TestCase):
                     with open(out, "rb") as f:
                         self.assertNotIn(b"Old Name", f.read())
 
+    def test_short_replaced_text_does_not_remain_in_the_old_directory(self):
+        for order, magic in (("<", b"II*\0"), (">", b"MM\0*")):
+            data = magic + struct.pack(order + "IHHHI4sI", 8, 1, 0x13B, 2, 4, b"Mae\0", 0)
+            tagged = adapter._exif_with_tags(data, {0x13B: "Dana"})
+            self.assertNotIn(b"Mae", tagged)
+            self.assertEqual(piexif.load(tagged)["0th"][0x13B], b"Dana")
+
+    def test_write_does_not_erase_text_also_used_by_another_tag(self):
+        # Two fields legitimately refer to the same text.
+        data = (b"II*\0" + struct.pack("<IH", 8, 2) + struct.pack("<HHII", 0x10D, 2, 6, 38)
+                + struct.pack("<HHII", 0x13B, 2, 6, 38) + bytes(4) + b"Alice\0")
+        tags = piexif.load(adapter._exif_with_tags(data, {0x13B: "Dana"}))["0th"]
+        self.assertEqual((tags[0x10D], tags[0x13B]), (b"Alice", b"Dana"))
+
+    def test_write_refuses_unreadable_exif_instead_of_discarding_it(self):
+        for data in (b"Exif\0\0II*\0\x08", b"II*\0" + struct.pack("<IH", 8, 1) +
+                     struct.pack("<HHII", 0x13B, 2, 8, 2) + bytes(4)):
+            with self.assertRaisesRegex(ValueError, "EXIF"):
+                adapter._exif_with_tags(data, {0x13B: "Dana"})
+
+    def test_edit_never_blanks_a_tiff_strip(self):
+        src = os.path.join(self.tmp.name, "strip.tif")
+        image = Image.new("L", (8, 2), 70)
+        image.save(src, tiffinfo={0x13B: "Old Name"})
+        with Image.open(src) as im:
+            strip = im.tag_v2[273][0]
+        with open(src, "rb") as f:
+            data = bytearray(f.read())
+        artist = data.index(struct.pack("<HHI", 0x13B, 2, 9))
+        struct.pack_into("<I", data, artist + 8, strip)
+        with open(src, "wb") as f:
+            f.write(data)
+        out, _, _ = adapter._write_metadata(src, self.tmp.name, {"author": "Lee"})
+        with Image.open(out) as result:
+            self.assertEqual(result.tobytes(), image.tobytes())
+            self.assertEqual(result.tag_v2[0x13B], "Lee")
+
     def test_tiff_write_keeps_camera_details_and_pixels(self):
         src = os.path.join(self.tmp.name, "scan.tif")
         exif = Image.Exif()

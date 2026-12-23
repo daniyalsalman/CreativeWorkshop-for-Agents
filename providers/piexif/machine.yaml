@@ -24,7 +24,7 @@ bindings:
   - media.metadata.strip@1
   - media.metadata.write@1
 
-version: 0.1.4
+version: 0.1.5
 status: experimental
 license: Apache-2.0
 maintainers: []

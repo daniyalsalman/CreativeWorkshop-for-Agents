@@ -161,29 +161,76 @@ def _strip_metadata(src, out_dir, keep_icc, keep_orientation):
     raise ValueError(f"cannot strip metadata from .{ext} files")
 
 
+def _clear_replaced_text(data, order, first, changed):
+    """Erase only the old text. Other tags, thumbnails and pixel strips can share its storage."""
+    sizes = {3: 2, 4: 4, 5: 8, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 13: 4}
+    pending, seen = [first], set()
+    protected, replaced = [(0, 8)], []
+    while pending:
+        start = pending.pop()
+        if not start or start in seen:
+            continue
+        seen.add(start)
+        count, = struct.unpack_from(order + "H", data, start)
+        end = start + 2 + 12 * count
+        pending.append(struct.unpack_from(order + "I", data, end)[0])
+        protected.append((start, end + 4))
+        image = {}
+        for pos in range(start + 2, end, 12):
+            tag, kind, items, offset = struct.unpack_from(order + "HHII", data, pos)
+            length = items * sizes.get(kind, 1)
+            at = offset if length > 4 else pos + 8
+            if start == first and tag in changed and kind in (2, 129):
+                if length <= 4:
+                    data[at:at + 4] = bytes(4)
+                elif at < 8 or at + length > len(data) or (at < end + 4 and at + length > first):
+                    raise ValueError("invalid EXIF text offset")
+                else:
+                    replaced.append((at, at + length))
+            elif length > 4:
+                protected.append((at, at + length))
+            # SubIFDs, Exif, GPS, Interoperability and the offset/count pairs below.
+            if tag in (330, 34665, 34853, 40965, 273, 279, 324, 325, 513, 514) and kind in (3, 4, 13):
+                values = struct.unpack_from(order + str(items) + ("H" if kind == 3 else "I"), data, at)
+                if tag in (330, 34665, 34853, 40965):
+                    pending.extend(values)
+                else:
+                    image[tag] = values
+        for offsets, lengths in ((273, 279), (324, 325), (513, 514)):
+            for at, length in zip(image.get(offsets, ()), image.get(lengths, ())):
+                protected.append((at, at + length))
+    for start, end in replaced:
+        if not any(start < stop and end > begin for begin, stop in protected):
+            data[start:end] = bytes(end - start)
+
+
 def _exif_with_tags(exif, tags):
     """Set text tags in an EXIF block, or in a whole TIFF file, which has the same layout, and keep everything else in it.
 
     The main tag list is copied to the end with the new tags in it. Nothing else moves or is decoded, so unusual
     value types, unknown tags and camera maker notes stay as they were. Replaced text is blanked.
     """
+    if not exif:
+        exif = b"II*\0\x08\0\0\0" + bytes(6)
     data = bytearray(exif.removeprefix(b"Exif\0\0"))
     try:
         order = {b"II*\0": "<", b"MM\0*": ">"}[bytes(data[:4])]
         start, = struct.unpack_from(order + "I", data, 4)
+        if start < 8:
+            raise ValueError("invalid EXIF directory offset")
         count, = struct.unpack_from(order + "H", data, start)
         end = start + 2 + 12 * count
         following = struct.unpack_from(order + "4s", data, end)[0]
         entries = {struct.unpack_from(order + "H", data, pos)[0]: bytes(data[pos:pos + 12])
                    for pos in range(start + 2, end, 12)}
-    except (KeyError, struct.error):  # no EXIF, or not readable
-        data, order, following, entries = bytearray(b"II*\0" + bytes(4)), "<", bytes(4), {}
+        if len(entries) != count:
+            raise ValueError("duplicate EXIF tags")
+        if tags.keys() & entries.keys():
+            _clear_replaced_text(data, order, start, tags)
+    except (KeyError, struct.error) as exc:
+        raise ValueError("cannot safely edit this photo's unreadable EXIF data") from exc
     data += bytes(len(data) % 2)
     for tag, text in tags.items():
-        if tag in entries:
-            _, kind, size, at = struct.unpack(order + "HHII", entries[tag])
-            if kind in (2, 129) and size > 4 and at + size <= len(data):
-                data[at:at + size] = bytes(size)
         value = text.encode("utf-8") + b"\0"
         field = value.ljust(4, b"\0")
         if len(value) > 4:
@@ -191,6 +238,9 @@ def _exif_with_tags(exif, tags):
             data += value + bytes(len(value) % 2)
         entries[tag] = struct.pack(order + "HHI", tag, 2, len(value)) + field
     listing = struct.pack(order + "H", len(entries)) + b"".join(entries[tag] for tag in sorted(entries)) + following
+    if len(entries) == count:
+        data[start:end + 4] = listing
+        return b"Exif\0\0" + bytes(data)
     struct.pack_into(order + "I", data, 4, len(data))
     return b"Exif\0\0" + bytes(data) + listing
 
