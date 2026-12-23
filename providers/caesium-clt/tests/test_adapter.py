@@ -117,6 +117,23 @@ class CaesiumTests(unittest.TestCase):
                 self.assertEqual(header[8], 0x20 | 0x10 | 0x08 * has_exif)  # profile, transparency, metadata
                 self.assertEqual(has_exif or not settings.get("keep_metadata"), True)
 
+    def test_size_limit_applies_to_the_final_webp(self):
+        path = os.path.join(self.tmp, "wide.webp")
+        with open(path, "wb") as f:
+            f.write(base64.b64decode(ALPHA_WEBP))
+        self.assertLessEqual(len(self.compress(path, "image.compress.lossy@1", {"max_size": 300})), 300)
+        dest = tempfile.mkdtemp(dir=self.tmp)
+        with self.assertRaisesRegex(ValueError, "200 bytes"):
+            adapter.compress_lossy(path, {"max_size": 200}, dest)
+        self.assertFalse(os.path.exists(os.path.join(dest, "compressed.webp")))
+
+    def test_invalid_profile_does_not_get_copied(self):
+        profile = b"\0\0\0\x08iCCPicc\0\0bad" + bytes(4)
+        target = os.path.join(self.tmp, "test.png")
+        shutil.copyfile(IMG, target)
+        with self.assertRaisesRegex(ValueError, "colour profile"):
+            adapter._restore_profile(target, profile)
+
     def test_unreadable_input_is_named(self):
         with open(IMG, "rb") as f:
             truncated_png = f.read(100)

@@ -47,6 +47,8 @@ def _chunks(data):
         else:
             name, size = struct.unpack_from("<4sI", data, at)
             end = at + 8 + size + size % 2
+        if end > len(data):
+            raise ValueError("truncated image chunk")
         found.append((name, data[at:end]))
         at = end
     return found
@@ -55,7 +57,28 @@ def _chunks(data):
 def _profile_chunk(path):
     """The colour profile caesium drops from PNG and WebP. JPEG keeps its own."""
     with open(path, "rb") as f:
-        return next((chunk for name, chunk in _chunks(f.read()) if name in (b"iCCP", b"ICCP")), b"")
+        header = f.read(12)
+        if header[:8] == b"\x89PNG\r\n\x1a\n":
+            wanted = b"iCCP"
+        elif header[:4] == b"RIFF" and header[8:] == b"WEBP":
+            wanted = b"ICCP"
+        else:
+            return b""
+        f.seek(0)
+        return next((chunk for name, chunk in _chunks(f.read()) if name == wanted), b"")
+
+
+def _png_space(profile):
+    """Only the first 20 uncompressed bytes are needed to read the ICC colour space."""
+    name, _, payload = profile[8:-4].partition(b"\0")
+    if 1 <= len(name) <= 79 and payload.startswith(b"\0"):
+        try:
+            header = zlib.decompressobj().decompress(payload[1:], 20)
+        except zlib.error as exc:
+            raise ValueError("invalid PNG colour profile") from exc
+        if len(header) == 20:
+            return header[16:20]
+    raise ValueError("invalid PNG colour profile")
 
 
 def _restore_profile(path, profile):
@@ -64,6 +87,8 @@ def _restore_profile(path, profile):
     caesium also misplaces a profile it was told to keep in a transparent or animated WebP, which makes the file
     unreadable, and does not announce the metadata it kept, so the WebP header is always written anew.
     """
+    if not profile and not path.lower().endswith(".webp"):
+        return
     with open(path, "rb") as f:
         data = f.read()
     chunks = [(name, chunk) for name, chunk in _chunks(data) if name not in (b"iCCP", b"ICCP")]
@@ -73,7 +98,7 @@ def _restore_profile(path, profile):
     if name == b"IHDR":
         if not profile:
             return
-        space = zlib.decompress(profile[profile.index(b"\0", 8) + 2:-4])[16:20]
+        space = _png_space(profile)
         if space != (b"GRAY" if first[17] in (0, 4) else b"RGB "):  # reduced to gray, which an RGB profile cannot describe
             return
         data = data[:8] + first + profile + b"".join(chunk for _, chunk in chunks[1:])
@@ -100,7 +125,7 @@ def _restore_profile(path, profile):
         f.write(data)
 
 
-def _run_compress(inp, args, out_dir):
+def _run_compress(inp, args, out_dir, max_size=0):
     stage = os.path.join(out_dir, "_stage")
     os.makedirs(stage, exist_ok=True)
     proc = subprocess.run([_bin(), "--json"] + args + ["-o", stage, inp],
@@ -118,19 +143,23 @@ def _run_compress(inp, args, out_dir):
         if item["status"] == "error":
             raise RuntimeError(f"caesiumclt failed: {item['message']}")
     files = [os.path.join(stage, f) for f in sorted(os.listdir(stage)) if os.path.isfile(os.path.join(stage, f))]
-    if not files:
-        if not report["summary"]["skipped"]:
+    try:
+        if not files and not report["summary"]["skipped"]:
             raise RuntimeError("caesiumclt produced no output image")
-        ext = os.path.splitext(inp)[1].lower().lstrip(".") or "png"
-        out = os.path.join(out_dir, f"compressed.{ext}")
-        shutil.copyfile(inp, out)
-    else:
-        src = files[0]
+        src = files[0] if files else inp
+        if files:
+            _restore_profile(src, _profile_chunk(inp))
+        # The encoder can return its smallest image even when it misses the target.
+        if max_size and os.path.getsize(src) > max_size:
+            raise ValueError(f"cannot fit the image within {max_size} bytes. Increase max_size or resize it first")
         ext = os.path.splitext(src)[1].lower().lstrip(".") or "png"
         out = os.path.join(out_dir, f"compressed.{ext}")
-        shutil.move(src, out)
-        _restore_profile(out, _profile_chunk(inp))
-    shutil.rmtree(stage, ignore_errors=True)
+        if files:
+            shutil.move(src, out)
+        else:
+            shutil.copyfile(inp, out)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
     fmt = "jpeg" if ext == "jpg" else ext
     before = os.path.getsize(inp)
     after = os.path.getsize(out)
@@ -156,7 +185,7 @@ def compress_lossy(inp, s, out_dir):
     else:
         args = ["-q", str(quality)]
     args.append("--exif" if s.get("keep_metadata", False) else "--keep-orientation")
-    return _run_compress(inp, args, out_dir)
+    return _run_compress(inp, args, out_dir, max_size)
 
 
 def compress_optimize(inp, s, out_dir):

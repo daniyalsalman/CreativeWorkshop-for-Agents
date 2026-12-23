@@ -24,7 +24,7 @@ bindings:
   - color.lut.convert@1
   - image.adjust.apply-lut@1
 
-version: 0.1.1
+version: 0.1.2
 status: experimental
 license: Apache-2.0
 maintainers: []

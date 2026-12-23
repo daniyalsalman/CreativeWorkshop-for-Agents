@@ -26,7 +26,7 @@ bindings:
   - image.filter.edge-detect@1
   - image.geometry.perspective@1
 
-version: 0.2.0
+version: 0.2.1
 status: experimental
 license: Apache-2.0
 maintainers: []
