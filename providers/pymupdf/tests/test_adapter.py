@@ -176,8 +176,93 @@ class PyMuPdfTests(unittest.TestCase):
             page.insert_text((72, 20), "Page 1")
             doc.save(source)
         self.assertIn("page 1 is a picture", self.redact(source, "CreativeWorkshop")["error"]["message"])
-        res = self.redact(source, "Page")["result"]["outputs"]["document"]
-        self.assertEqual(res["props"]["unsearchable_pages"], [1])
+        self.assertIn("page 1 is a picture", self.redact(source, "Page")["error"]["message"])
+
+    def test_redaction_keeps_unrelated_reading_text(self):
+        source = os.path.join(self.tmp, "reading.pdf")
+        with fitz.open() as doc:
+            page = doc.new_page()
+            for y, words, spoken in [(72, "Hello Jane Roe", "Hello Jane Roe"), (300, "Other", "Useful description")]:
+                page.insert_text((72, y), words)
+                x = page.get_contents()[-1]
+                doc.update_stream(x, b"/Span <</ActualText (" + spoken.encode() + b") /MCID 0>> BDC\n"
+                                  + doc.xref_stream(x) + b"\nEMC\n")
+            doc.save(source)
+        for settings in ({"terms": "Jane Roe"}, {"box": "101,60,154,80", "terms": ""}):
+            with self.subTest(settings=settings):
+                output = self.call({"method": "invoke", "params": {
+                    "capability": "document.pdf.redact@1", "settings": settings,
+                    "inputs": {"document": {"path": source}}, "output_dir": tempfile.mkdtemp(dir=self.tmp),
+                }})[0]["result"]["outputs"]["document"]
+                with fitz.open(output["path"]) as saved:
+                    self.assertNotIn("Jane Roe", saved[0].get_text())
+                    self.assertNotIn(b"Jane Roe", saved[0].read_contents())
+                    self.assertIn("Useful description", saved[0].get_text())
+
+    def test_hidden_terms_with_comments_and_split_tags(self):
+        source = os.path.join(self.tmp, "tags.pdf")
+        with fitz.open() as doc:
+            page = doc.new_page()
+            page.insert_text((72, 72), "keep")
+            x = page.get_contents()[0]
+            doc.update_stream(x, doc.xref_stream(x)
+                              + b"\n/Span << /Alt (Jane Roe) >>  % producer comment between tokens\n              DP"
+                              + b"\n/Span << /ActualText (Ja) >> BDC EMC /Span << /ActualText (ne Roe) >> BDC EMC"
+                              + b"\n/Span << /Alt (keep this) >> DP")
+            doc.save(source)
+        output = self.redact(source, "Jane Roe")["result"]["outputs"]["document"]
+        with fitz.open(output["path"]) as saved:
+            data = saved[0].read_contents()
+            self.assertNotIn(b"Jane Roe", data)
+            self.assertNotIn(b"ne Roe", data)
+            self.assertIn(b"keep this", data)
+
+    def test_redaction_keeps_other_named_destinations(self):
+        source = os.path.join(self.tmp, "names.pdf")
+        for tree in (False, True):
+            with self.subTest(tree=tree):
+                with fitz.open() as doc:
+                    page = doc.new_page()
+                    page.insert_text((72, 72), "keep")
+                    spot = f"[{page.xref} 0 R /Fit]"
+                    if tree:
+                        doc.xref_set_key(doc.pdf_catalog(), "Names", f"<</Dests<</Kids[<</Limits[(A)(Jane Roe)]"
+                                         f"/Names[(A){spot}(Jane Roe){spot}]>><</Limits[(Z)(Z)]/Names[(Z){spot}]>>]>>>>")
+                    else:
+                        doc.xref_set_key(doc.pdf_catalog(), "Dests", f"<</A{spot}/Jane#20Roe{spot}/Z{spot}>>")
+                    doc.save(source)
+                output = self.redact(source, "Jane Roe")["result"]["outputs"]["document"]
+                with fitz.open(output["path"]) as saved:
+                    self.assertEqual(set(saved.resolve_names()), {"A", "Z"})
+                    self.assertEqual(saved.resolve_names()["Z"]["page"], 0)
+                    self.assertNotIn("Jane", saved.xref_object(saved.pdf_catalog()))
+
+    def test_a_scan_cannot_be_skipped_after_an_unrelated_match(self):
+        source = os.path.join(self.tmp, "mixed.pdf")
+        with fitz.open(PDF) as typed, fitz.open() as doc:
+            doc.new_page().insert_text((72, 72), "SECRET")
+            scan = doc.new_page(width=200, height=400)
+            for y in [0, 200]:
+                scan.insert_image((0, y, 200, y + 200), pixmap=typed[0].get_pixmap(), keep_proportion=False)
+            scan.set_rotation(90)
+            doc.set_metadata({"title": "SECRET"})
+            doc.save(source)
+        self.assertIn("page 2 is a picture", self.redact(source, "SECRET")["error"]["message"])
+
+    def test_private_metadata_does_not_count_as_a_match(self):
+        source = os.path.join(self.tmp, "private.pdf")
+        with fitz.open() as doc:
+            page = doc.new_page()
+            page.insert_text((72, 72), "keep")
+            doc.xref_set_key(page.xref, "PieceInfo", "<</App<</Private (unrelated)>>>>")
+            x = doc.get_new_xref()
+            doc.update_object(x, "<< /Unused (unused) >>")
+            doc._deleteObject(x)
+            doc.save(source)
+        output = self.redact(source, "missing")["result"]["outputs"]["document"]
+        self.assertEqual(output["props"]["redactions"], 0)
+        with fitz.open(output["path"]) as saved:
+            self.assertIn("unrelated", saved.xref_get_key(saved[0].xref, "PieceInfo")[1])
 
     def test_redacts_link_and_bookmark_addresses(self):
         source = os.path.join(self.tmp, "links.pdf")
