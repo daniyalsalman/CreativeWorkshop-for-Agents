@@ -1,3 +1,5 @@
+import base64
+import io
 import json
 import os
 import struct
@@ -5,6 +7,8 @@ import sys
 import tempfile
 import unittest
 import wave
+import zlib
+from pathlib import Path
 
 import fitz
 import piexif
@@ -335,6 +339,102 @@ class TestPiexifAdapter(unittest.TestCase):
                     data = f.read()
                 self.assertNotIn(name, data)
                 self.assertIn(b"\xff\xfb\x90\x00" if src == mp3 else b"\1\2\3\4", data)
+
+    def test_strip_checks_chunk_tables_before_erasing_location(self):
+        data = Path(self.video("clip.mp4")).read_bytes()
+        index = data.rindex(b"stco")
+        start = data.index(b"PICTURES!!")
+        for label, at, number in (
+            ("shared with video", index + 12, start), ("overlap", index + 12, start + 9),
+            ("past media", index + 12, start + 11), ("inside header", index + 12, 4),
+            ("missing offset", index + 8, 0), ("missing samples", data.rindex(b"stsz") + 12, 1),
+            ("incomplete run", data.rindex(b"stsc") + 16, 1), ("bad run", data.rindex(b"stsc") + 12, 2),
+            ("short date header", data.index(b"mdhd") - 4, 12)):
+            with self.subTest(label=label):
+                path = Path(self.tmp.name, "damaged.mp4")
+                path.write_bytes(data[:at] + struct.pack(">I", number) + data[at + 4:])
+                with self.assertRaises(ValueError):
+                    adapter._strip_metadata(str(path), self.tmp.name, True, True)
+                self.assertFalse(Path(self.tmp.name, "stripped.mp4").exists())
+
+    def test_fixed_samples_and_64_bit_offsets_follow_every_chunk_run(self):
+        source = io.BytesIO()
+        tables = {}
+
+        def table(key, code, *values):
+            start = source.tell()
+            source.write(struct.pack(">I" + code, 0, *values))
+            tables[key] = start, source.tell()
+
+        table(b"stsz", "II", 5, 5)
+        table(b"co64", "IQQQ", 3, 2 ** 32, 2 ** 32 + 50, 2 ** 32 + 80)
+        table(b"stsc", "7I", 2, 1, 2, 1, 3, 1, 1)
+        start = 2 ** 32
+        self.assertEqual(list(adapter._chunks(source, tables)),
+                         [(start, start + 10), (start + 50, start + 60), (start + 80, start + 85)])
+        with self.assertRaises(ValueError):
+            adapter._check_tracks(source, [tables], [(start, start + 82)])
+
+    def test_strip_cleans_wrapped_progressive_photos_without_changing_pixels(self):
+        path = Path(self.tmp.name, "wrapped.pdf")
+        photo = io.BytesIO()
+        Image.effect_noise((80, 48), 60).save(photo, "JPEG", progressive=True, exif=piexif.dump({
+            "0th": {piexif.ImageIFD.Artist: b"Jane Roe"}, "GPS": {piexif.GPSIFD.GPSLatitudeRef: b"N",
+            piexif.GPSIFD.GPSLatitude: ((40, 1), (22, 1), (3, 1))}}))
+        jpeg = photo.getvalue()
+        # Comments can also appear between scans of a progressive JPEG.
+        at = jpeg.rindex(b"\xff\xda")
+        jpeg = jpeg[:at] + b"\xff\xfe\x00\x0aJane Roe" + jpeg[at:]
+        for filters, payload in (("/DCTDecode", jpeg), ("[/ASCII85Decode/DCTDecode]", base64.a85encode(jpeg) + b"~>"),
+                                 ("[/ASCIIHexDecode/DCTDecode]", jpeg.hex().encode() + b">"),
+                                 ("[/FlateDecode/DCTDecode]", zlib.compress(jpeg))):
+            with self.subTest(filters=filters), fitz.open() as doc:
+                page = doc.new_page()
+                image = page.insert_image(fitz.Rect(0, 0, 160, 96), stream=jpeg)
+                doc.update_stream(image, payload, compress=False)
+                ref = doc.get_new_xref()
+                doc.update_object(ref, filters)
+                doc.xref_set_key(image, "Filter", f"{ref} 0 R")
+                doc.save(path)
+                stripped, _, _ = adapter._strip_metadata(str(path), self.tmp.name, True, True)
+                with fitz.open(path) as before, fitz.open(stripped) as after:
+                    self.assertEqual(before[0].get_pixmap().samples, after[0].get_pixmap().samples)
+                    cleaned = after.extract_image(after[0].get_images()[0][0])["image"]
+                    self.assertNotIn(b"Jane Roe", cleaned)
+                    self.assertNotIn(b"Exif\0", cleaned)
+
+    def test_strip_removes_stacked_mp3_tags_and_keeps_every_frame(self):
+        path = Path(self.tmp.name, "tagged.mp3")
+        frames = (b"\xff\xfb\x90\x00" + bytes(413)) * 8
+        for tagged in (False, True):
+            path.write_bytes(frames)
+            if tagged:
+                path.write_bytes(frames + b"TAG" + b"Jane Roe".ljust(125, b"\0"))
+                tags = APEv2()
+                tags["Artist"] = "John Smith"
+                tags.save(str(path))
+            stripped, _, _ = adapter._strip_metadata(str(path), self.tmp.name, True, True)
+            self.assertEqual(Path(stripped).read_bytes(), frames)
+
+    def test_strip_keeps_wav_cues_and_pcm_only(self):
+        def chunk(key, body):
+            return key + struct.pack("<I", len(body)) + body + bytes(len(body) % 2)
+
+        def riff(body):
+            return chunk(b"RIFF", b"WAVE" + body)
+
+        fmt = chunk(b"fmt ", struct.pack("<HHIIHH", 1, 1, 8000, 16000, 2, 16))
+        audio = chunk(b"data", bytes(range(128)))
+        cue = chunk(b"LIST", b"adtl" + chunk(b"labl", bytes(4) + b"Intro"))
+        name = b"Jane Roe!"
+        tags = chunk(b"LIST", b"INFO" + chunk(b"IART", name)) + chunk(b"bext", name)
+        for kind in (b"ID3 ", b"id3 "):
+            tags += chunk(kind, b"ID3\x03\x00\x00\x00\x00\x00\x00" + name)
+        path = Path(self.tmp.name, "note.wav")
+        path.write_bytes(riff(fmt + tags + cue + audio))
+        stripped, _, _ = adapter._strip_metadata(str(path), self.tmp.name, True, True)
+        self.assertEqual(Path(stripped).read_bytes(), riff(fmt + cue + audio))
+
 
     def test_write_read_strip(self):
         out_dir = os.path.join(self.tmp.name, "out")

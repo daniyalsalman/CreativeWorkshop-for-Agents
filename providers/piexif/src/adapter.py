@@ -1,10 +1,14 @@
 """piexif provider: read, strip, and write metadata on images, audio files, and PDFs."""
+import base64
+import heapq
 import io
 import json
 import os
+import re
 import shutil
 import struct
 import sys
+import tempfile
 import zlib
 
 import fitz
@@ -108,12 +112,16 @@ def _require_single_frame(im):
 
 
 def _boxes(f, start, end):
-    """The boxes an MP4 file is made of, between two positions: kind, position, start of the contents, end."""
-    while start + 8 <= end:
+    """Yield the kind, header, payload and end of each box in this container."""
+    while start < end:
+        if end - start < 8:
+            raise ValueError("truncated video box")
         f.seek(start)
         size, kind = struct.unpack(">I4s", f.read(8))
         body = start + 8
         if size == 1:
+            if end - body < 8:
+                raise ValueError("truncated extended video box")
             size, = struct.unpack(">Q", f.read(8))
             body += 8
         stop = end if size == 0 else start + size
@@ -129,76 +137,192 @@ def _blank(f, start, end):
         start += f.write(bytes(min(1 << 20, end - start)))
 
 
-def _blank_samples(f, tables):
-    """Erase what one track plays, such as the GPS path an action camera records."""
-    def numbers(kind, skip, code="I"):
-        body, stop = tables[kind]
-        f.seek(body + skip)
-        data = f.read(stop - body - skip)
-        width = struct.calcsize(code)
-        return struct.unpack(f">{len(data) // width}{code}", data[:len(data) // width * width])
+def _table(f, bounds, code, sizes=False):
+    """Check a sample table's declared count and read a bounded number of rows at once."""
+    start, end = bounds
+    start += 4  # version and flags
+    header = 8 if sizes else 4
+    if end - start < header:
+        raise ValueError("incomplete video sample table")
+    f.seek(start)
+    fixed = struct.unpack(">I", f.read(4))[0] if sizes else 0
+    count, = struct.unpack(">I", f.read(4))
+    start += header
+    row = struct.Struct(">" + code)
+    if end - start != (0 if fixed else count * row.size):
+        raise ValueError("incorrect video sample table length")
 
-    offsets = numbers(b"co64", 8, "Q") if b"co64" in tables else numbers(b"stco", 8)
-    fixed, count, *sizes = numbers(b"stsz", 4)
-    sizes = [fixed] * count if fixed else sizes
-    runs = numbers(b"stsc", 8)
-    runs = list(zip(runs[::3], runs[1::3]))
-    sample = 0
-    for number, offset in enumerate(offsets, start=1):
-        while len(runs) > 1 and runs[1][0] <= number:
-            runs.pop(0)
-        length = sum(sizes[sample:sample + runs[0][1]])
-        sample += runs[0][1]
-        _blank(f, offset, offset + length)
+    def rows():
+        for i in range(0, count, 4096):
+            f.seek(start + i * row.size)
+            yield from row.iter_unpack(f.read(min(count - i, 4096) * row.size))
+
+    return fixed, count, rows()
+
+
+def _chunks(f, tables):
+    """Map each track's samples to byte ranges without building per-sample lists."""
+    if not {b"stsc", b"stsz"} <= tables.keys() or (b"stco" in tables) == (b"co64" in tables):
+        raise ValueError("missing or ambiguous video sample tables")
+    key = b"co64" if b"co64" in tables else b"stco"
+    _, chunks, offsets = _table(f, tables[key], "Q" if key == b"co64" else "I")
+    fixed, count, sizes = _table(f, tables[b"stsz"], "I", sizes=True)
+    _, _, runs = _table(f, tables[b"stsc"], "III")
+    run = next(runs, None)
+    if not run or run[0] != 1 or not chunks:
+        raise ValueError("missing first video chunk")
+    previous = 0
+    for number, (offset,) in enumerate(offsets, start=1):
+        if run and run[0] == number:
+            _, per_chunk, description = run
+            run = next(runs, None)
+            if not per_chunk or not description or (run and not number < run[0] <= chunks):
+                raise ValueError("invalid video chunk mapping")
+        if per_chunk > count or offset < previous:
+            raise ValueError("inconsistent video samples")
+        count -= per_chunk
+        length = fixed * per_chunk if fixed else sum(next(sizes)[0] for _ in range(per_chunk))
+        previous = offset + length
+        if length:
+            yield offset, previous
+    if count:
+        raise ValueError("incomplete video chunk mapping")
+
+
+def _check_tracks(f, tracks, media):
+    """Before blanking a timed track, make sure no other track uses those bytes."""
+    previous = i = 0
+    for start, end in heapq.merge(*(_chunks(f, track) for track in tracks)):
+        while i < len(media) and start >= media[i][1]:
+            i += 1
+        if start < previous or i == len(media) or start < media[i][0] or end > media[i][1]:
+            raise ValueError("video tracks overlap or point outside the media data")
+        previous = end
 
 
 def _strip_mp4(path):
-    """Blank the metadata where it stands: the picture and sound stay at the positions the file lists for them."""
+    """Blank metadata in place. Offsets to the picture and sound stay valid."""
     with open(path, "r+b") as f:
-        found, data_tracks = set(), []
+        found, tracks, media = set(), [], []
+        containers = {b"moov": b"", b"trak": b"moov", b"mdia": b"trak", b"minf": b"mdia", b"stbl": b"minf"}
 
         def visit(start, end, parent, track):
-            for kind, at, body, stop in list(_boxes(f, start, end)):
+            for kind, at, body, stop in _boxes(f, start, end):
                 found.add(kind)
-                if kind in (b"udta", b"meta") or (kind == b"uuid" and parent in (b"", b"moov")):
+                if kind == b"mdat" and not parent:
+                    media.append((body, stop))
+                elif kind in (b"udta", b"meta") or (kind == b"uuid" and parent in (b"", b"moov", b"trak")):
                     f.seek(at + 4)
                     f.write(b"free")
                     _blank(f, body, stop)
-                elif kind == b"trak":
-                    tables = {}
-                    visit(body, stop, kind, tables)
-                    if tables.get("handler") == b"meta":
-                        data_tracks.append(tables)
-                elif kind in (b"moov", b"mdia", b"minf", b"stbl", b"moof", b"traf"):
-                    visit(body, stop, kind, track)
-                elif kind in (b"mvhd", b"tkhd", b"mdhd"):   # when it was recorded
+                elif kind in containers:
+                    if parent != containers[kind]:
+                        raise ValueError("invalid video container structure")
+                    if kind == b"trak":
+                        tracks.append({})
+                        visit(body, stop, kind, tracks[-1])
+                    else:
+                        visit(body, stop, kind, track)
+                elif kind in (b"mvhd", b"tkhd", b"mdhd"):
                     f.seek(body)
-                    _blank(f, body + 4, body + (20 if f.read(1) == b"\1" else 12))
+                    version = f.read(1)
+                    minimum = {b"mvhd": 100, b"tkhd": 84, b"mdhd": 24}[kind]
+                    if version not in (b"\0", b"\1") or stop - body < minimum + (12 if version == b"\1" else 0):
+                        raise ValueError("incomplete video time header")
+                    _blank(f, body + 4, body + (20 if version == b"\1" else 12))
                 elif kind == b"hdlr" and parent == b"mdia":
+                    if stop - body < 24 or "handler" in track:
+                        raise ValueError("invalid video track header")
                     f.seek(body + 8)
                     track["handler"] = f.read(4)
-                    _blank(f, body + 24, stop)      # the track's name
-                elif kind in (b"stsz", b"stsc", b"stco", b"co64"):
+                    _blank(f, body + 24, stop)
+                elif kind in (b"stsz", b"stsc", b"stco", b"co64") and parent == b"stbl":
+                    if kind in track:
+                        raise ValueError("duplicate video sample table")
                     track[kind] = body, stop
 
         visit(0, f.seek(0, os.SEEK_END), b"", {})
-        if b"mvhd" not in found:
+        if b"mvhd" not in found or not tracks or any("handler" not in t for t in tracks):
             raise ValueError("this is not a readable video or audio file")
-        if data_tracks and b"moof" in found:
-            raise ValueError("this video records data such as its location in fragments, which cannot be removed; convert it first")
-        for tables in data_tracks:
-            _blank_samples(f, tables)
+        data_tracks = [t for t in tracks if t["handler"] in (b"meta", b"mdta")]
+        if data_tracks:
+            if b"moof" in found or b"mvex" in found:
+                raise ValueError("this video records data such as its location in fragments, which cannot be removed; convert it first")
+            _check_tracks(f, tracks, media)
+            for track in data_tracks:
+                for start, end in _chunks(f, track):
+                    _blank(f, start, end)
 
 
 def _bare_jpeg(data):
-    """A JPEG without its EXIF, XMP, IPTC and comment blocks. The picture itself is not touched."""
-    out, pos = bytearray(data[:2]), 2
-    while data[pos:pos + 1] == b"\xff" and data[pos + 1] != 0xda:
-        end = pos + 2 + int.from_bytes(data[pos + 2:pos + 4], "big")
-        if data[pos + 1] not in (0xe1, 0xed, 0xfe):
-            out += data[pos:end]
+    """Remove APP1, APP13 and comments, including those between progressive scans."""
+    if not data.startswith(b"\xff\xd8"):
+        raise ValueError("invalid embedded JPEG")
+    out, pos, keep = bytearray(), 2, 0
+    while pos < len(data):
+        pos = data.find(b"\xff", pos)
+        if pos < 0 or pos + 1 == len(data):
+            break
+        marker = data[pos + 1]
+        if marker == 0xff:  # fill
+            pos += 1
+            continue
+        if marker == 0xd9:
+            out += data[keep:pos + 2]
+            return bytes(out)
+        if marker in (0, 1) or 0xd0 <= marker <= 0xd7:  # stuffed data and restart markers
+            pos += 2
+            continue
+        length = int.from_bytes(data[pos + 2:pos + 4], "big")
+        end = pos + 2 + length
+        if length < 2 or end > len(data):
+            break
+        if marker in (0xe1, 0xed, 0xfe):
+            out += data[keep:pos]
+            keep = end
         pos = end
-    return bytes(out + data[pos:])
+    raise ValueError("incomplete embedded JPEG")
+
+
+def _clean_pdf_image(doc, xref):
+    """Undo only the wrappers around a JPEG, then restore them and their decode parameters."""
+    kind, raw = doc.xref_get_key(xref, "Filter")
+    filters = raw
+    if kind == "xref":
+        filters = doc.xref_object(int(raw.split()[0]), compressed=True)
+    if filters.startswith("["):
+        filters = re.sub(r"(\d+)\s+\d+\s+R", lambda m: doc.xref_object(int(m[1]), compressed=True), filters)
+    names = filters.strip("[]").replace("/", " ").split()
+    if not any(n in ("DCTDecode", "DCT") for n in names):
+        return
+    if names[-1] not in ("DCTDecode", "DCT"):
+        raise ValueError("unsupported embedded JPEG filter order")
+    data = doc.xref_stream_raw(xref)
+    wrappers = []
+    for name in names[:-1]:
+        if name in ("ASCII85Decode", "A85"):
+            data = base64.a85decode(data.strip(), adobe=True)
+            wrappers.append(lambda b: base64.a85encode(b) + b"~>")
+        elif name in ("ASCIIHexDecode", "AHx"):
+            data = bytes.fromhex(data.rstrip().removesuffix(b">").decode("ascii"))
+            wrappers.append(lambda b: b.hex().encode("ascii") + b">")
+        elif name in ("FlateDecode", "Fl"):
+            decoder = zlib.decompressobj()
+            data = decoder.decompress(data, 128 << 20)
+            if not decoder.eof:
+                raise ValueError("incomplete or oversized embedded JPEG")
+            wrappers.append(zlib.compress)
+        else:
+            raise ValueError("unsupported embedded JPEG wrapper")
+    bare = _bare_jpeg(data)
+    if bare != data:
+        for wrap in reversed(wrappers):
+            bare = wrap(bare)
+        params = doc.xref_get_key(xref, "DecodeParms")
+        doc.update_stream(xref, bare, new=False, compress=False)
+        doc.xref_set_key(xref, "Filter", raw)
+        if params[0] != "null":
+            doc.xref_set_key(xref, "DecodeParms", params[1])
 
 
 def _strip_pdf(doc):
@@ -211,15 +335,7 @@ def _strip_pdf(doc):
             if key in keys:
                 doc.xref_set_key(xref, key, "null")
         if doc.xref_get_key(xref, "Subtype")[1] == "/Image":
-            filters = doc.xref_get_key(xref, "Filter")[1].strip("[]").replace("/", " ").split()
-            if filters and filters[-1] == "DCTDecode" and set(filters[:-1]) <= {"FlateDecode"}:
-                data = doc.xref_stream_raw(xref)
-                for _ in filters[:-1]:
-                    data = zlib.decompress(data)
-                bare = _bare_jpeg(data)
-                if bare != data:
-                    doc.update_stream(xref, bare, new=False, compress=False)
-                    doc.xref_set_key(xref, "Filter", "/DCTDecode")
+            _clean_pdf_image(doc, xref)
     for page in doc:
         for xref, kind, _ in page.annot_xrefs():
             if kind != fitz.PDF_ANNOT_WIDGET:       # there these keys name the form field
@@ -266,17 +382,19 @@ def _strip_metadata(src, out_dir, keep_icc, keep_orientation):
         return out, "pdf", {"pages": pages}
 
     if ext in ("mp4", "m4a", "m4v", "mov"):
-        shutil.copyfile(src, out)
-        _strip_mp4(out)
+        with tempfile.TemporaryDirectory(dir=out_dir) as work:
+            copy = shutil.copyfile(src, os.path.join(work, "video"))
+            _strip_mp4(copy)
+            os.replace(copy, out)
         return out, ext, {"bytes": os.path.getsize(out)}
 
     if ext in _AUDIO_EXTS:
         shutil.copyfile(src, out)
+        if ext == "mp3":  # an APE tag can hide an older ID3 tag
+            mutagen.apev2.delete(out)
         audio = mutagen.File(out)
         if audio is None:
             raise ValueError("unrecognized audio file")
-        if ext == "mp3":    # first, as an APE tag can hide an older ID3 tag before it
-            mutagen.apev2.delete(out)
         audio.delete()
         if getattr(audio, "pictures", None):  # FLAC keeps artwork outside its tags
             audio.clear_pictures()
@@ -284,7 +402,8 @@ def _strip_metadata(src, out_dir, keep_icc, keep_orientation):
         if ext in ("wav", "aiff"):      # besides ID3: who and what recorded it, comments, XMP
             with open(out, "r+b") as f:
                 for chunk in reversed((RiffFile if ext == "wav" else AIFFFile)(f).root.subchunks()):
-                    if (chunk.id.strip() in ("bext", "iXML", "aXML", "axml", "cart", "_PMX", "NAME", "AUTH", "(c)", "ANNO", "COMT", "APPL")
+                    if (chunk.id.strip().lower() == "id3"
+                            or chunk.id.strip() in ("bext", "iXML", "aXML", "axml", "cart", "_PMX", "NAME", "AUTH", "(c)", "ANNO", "COMT", "APPL")
                             or (chunk.id == "LIST" and chunk.name == "INFO")):
                         chunk.delete()
         return out, ext, {"bytes": os.path.getsize(out)}
