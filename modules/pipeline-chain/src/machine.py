@@ -244,7 +244,7 @@ class Pipeline:
                 if not isinstance(value, str) or not value.strip():
                     continue
                 if name in ("extra_audio", "extra_images", "extra_pdfs", "extra_videos"):
-                    paths = _split_paths(value, lambda path: os.path.isfile(locate(path)))
+                    paths = _split_paths(value, locate)
                 elif name.endswith("_path") or name in ("reference", "second_video"):
                     paths = [value]
                 else:
@@ -286,8 +286,8 @@ class Pipeline:
         return None, candidates
 
 
-def _split_paths(value, is_file):
-    """Paths from a comma-separated list. A file or folder name may contain commas too."""
+def _split_paths(value, locate):
+    """Prefer the shortest existing name that leaves a valid list, including empty slots."""
     pieces = value.split(",")
     count = len(pieces)
 
@@ -295,23 +295,34 @@ def _split_paths(value, is_file):
         return ",".join(pieces[start:end]).strip()
 
     def file_end(start, ends):
-        return next((end for end in ends if is_file(name(start, end))), None)
+        for end in ends:
+            path = name(start, end)
+            if not path or os.path.isfile(locate(path)):
+                return end
 
-    # Worked out from the back: where each name ends if it and everything after it are files, shortest name first.
+    # Build valid suffixes backwards. Try the nearest boundary first, as in the original list.
     whole = {count: count}
     for start in reversed(range(count)):
-        end = file_end(start, (e for e in range(start + 1, count + 1) if e in whole))
-        if end or (start + 1 in whole and not name(start, start + 1)):
-            whole[start] = end or start + 1
+        end = file_end(start, reversed(whole))
+        if end:
+            whole[start] = end
+
     paths, start = [], 0
     while start < count:
         end = whole.get(start) or file_end(start, range(start + 1, count + 1))
-        if not end:     # a missing file: its name runs up to a file extension or the next file
-            end = next((e for e in range(start + 1, count) if not name(start, e)
-                        or os.path.splitext(name(e - 1, e))[1][1:].isalnum() or file_end(e, range(e + 1, count + 1))), count)
-        paths.append(name(start, end))
+        if not end:
+            # Report the first missing name, without splitting an existing folder at a dot.
+            limit = next(e for e in reversed(whole) if e > start)
+            folder = os.path.dirname(name(start, limit))
+            first = start + (folder.count(",") if folder and os.path.isdir(locate(folder)) else 0)
+            end = next((e for e in range(first + 1, limit)
+                        if os.path.splitext(pieces[e - 1].strip())[1][1:].isalnum()), limit)
+            paths.append(name(start, end))
+            break
+        if path := name(start, end):
+            paths.append(path)
         start = end
-    return [path for path in paths if path.strip(" ,")]
+    return paths
 
 
 def _check_shape(recipe, target):

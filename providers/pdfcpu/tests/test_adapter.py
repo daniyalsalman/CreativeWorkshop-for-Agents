@@ -125,6 +125,13 @@ class PdfcpuTests(unittest.TestCase):
         merged = self.invoke("document.pdf.merge@1", settings={"extra_pdfs": both})
         self.assertEqual(merged["result"]["outputs"]["document"]["props"]["merged_files"], 2)
 
+    def test_missing_pdf_in_folder_with_a_dot_and_a_comma(self):
+        folder = os.path.join(self.tmp, "Smith.Ltd, Jones, Inc")
+        os.mkdir(folder)
+        gone = os.path.join(folder, "gone.pdf")
+        res = self.invoke("document.pdf.merge@1", settings={"extra_pdfs": f"{gone},{SAMPLE_PDF}"})
+        self.assertTrue(res["error"]["message"].endswith(gone), res)
+
     def test_rotate_outside_document_fails(self):
         res = self.invoke("document.pdf.rotate@1", settings={"pages": "5"})
         self.assertIn("matches no page", res.get("error", {}).get("message", ""), res)
