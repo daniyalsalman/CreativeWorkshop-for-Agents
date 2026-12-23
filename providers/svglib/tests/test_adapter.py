@@ -8,12 +8,15 @@ import sys
 import tempfile
 import unittest
 
+from reportlab.pdfgen import textobject
+
 from svglib.svglib import svg2rlg
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
 SVG = os.path.join(ROOT, "conformance", "fixtures", "vector", "mark.svg")
 
+ORIGINAL_FORMAT = textobject.PDFTextObject._formatText
 sys.path.insert(0, os.path.dirname(ADAPTER))
 import adapter  # noqa: E402
 
@@ -49,6 +52,29 @@ class SvglibTests(unittest.TestCase):
             "capability": "vector.convert.pdf@1", "settings": {},
             "inputs": {"vector": {"path": path, "format": "svg"}}, "output_dir": self.tmp,
         }})[0]
+
+    def test_import_does_not_change_reportlab(self):
+        self.assertIs(textobject.PDFTextObject._formatText, ORIGINAL_FORMAT)
+
+    def test_rejected_glyphs_do_not_leak_into_the_next_file(self):
+        src = os.path.join(self.tmp, "text.svg")
+        out = os.path.join(self.tmp, "vector.pdf")
+        template = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="50"><text x="5" y="30">%s</text></svg>'
+        with open(out, "wb") as f:
+            f.write(b"previous PDF")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(template % "price \u20b9")
+        with self.assertRaisesRegex(ValueError, "cannot draw"):
+            adapter.convert_pdf(src, {}, self.tmp)
+        with open(out, "rb") as f:
+            self.assertEqual(f.read(32), b"previous PDF")
+        self.assertIs(textobject.PDFTextObject._formatText, ORIGINAL_FORMAT)
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(template % "price 25")
+        adapter.convert_pdf(src, {}, self.tmp)
+        with open(out, "rb") as f:
+            self.assertTrue(f.read(5).startswith(b"%PDF-"))
+        self.assertIs(textobject.PDFTextObject._formatText, ORIGINAL_FORMAT)
 
     def test_characters_the_font_lacks_are_refused(self):
         svg = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="50"><text x="5" y="30">%s</text></svg>'

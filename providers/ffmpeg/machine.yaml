@@ -90,7 +90,7 @@ bindings:
   - video.transform.rotate@1
   - video.transform.scale@1
 
-version: 0.4.1
+version: 0.4.2
 status: experimental
 license: Apache-2.0
 maintainers: []
