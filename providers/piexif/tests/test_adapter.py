@@ -6,7 +6,9 @@ import tempfile
 import unittest
 import wave
 
+import fitz
 import piexif
+from mutagen.apev2 import APEv2
 from mutagen.flac import FLAC, Picture
 from mutagen.wave import RiffFile
 from PIL import ExifTags, Image, ImageCms, PngImagePlugin
@@ -239,6 +241,100 @@ class TestPiexifAdapter(unittest.TestCase):
         self.assertEqual(clean.pictures, [])
         with open(stripped, "rb") as f:
             self.assertNotIn(b"Jane", f.read())
+
+    def video(self, name, fragment=b""):
+        """A video whose second track records where it was filmed, as action cameras do."""
+        def box(kind, *parts):
+            body = b"".join(parts)
+            return struct.pack(">I4s", len(body) + 8, kind) + body
+
+        def track(handler, offset):
+            table = box(b"stbl", box(b"stsz", struct.pack(">5I", 0, 0, 2, 4, 6)),
+                        box(b"stsc", struct.pack(">5I", 0, 1, 1, 2, 1)), box(b"stco", struct.pack(">3I", 0, 1, offset)))
+            return box(b"trak", box(b"mdia", box(b"mdhd", bytes(4), b"DATEDATE", bytes(12)),
+                                    box(b"hdlr", bytes(8), handler, bytes(12), b"Jane Roe\0"), box(b"minf", table)))
+
+        path = os.path.join(self.tmp.name, name)
+        start = box(b"ftyp", b"isom" + bytes(4))
+        played = box(b"mdat", b"PICTURES!!", b"GPS40.6892")
+        place = b"+40.6892-074.0445/"
+        with open(path, "wb") as f:
+            f.write(start + played + box(
+                b"moov", box(b"mvhd", bytes(4), b"DATEDATE", bytes(88)), track(b"vide", len(start) + 8), track(b"meta", len(start) + 18),
+                box(b"udta", box(b"\xa9xyz", struct.pack(">HH", len(place), 0), place)), box(b"meta", b"Jane Roe"))
+                + box(b"uuid", bytes(16), b"Jane Roe") + fragment)
+        return path
+
+    def test_strip_removes_location_names_and_dates_from_videos(self):
+        for ext in ("mp4", "mov"):
+            with self.subTest(ext=ext):
+                src = self.video(f"clip.{ext}")
+                stripped, _, _ = adapter._strip_metadata(src, self.tmp.name, True, True)
+                with open(src, "rb") as a, open(stripped, "rb") as b:
+                    before, after = a.read(), b.read()
+                self.assertEqual(len(after), len(before))
+                self.assertEqual(after.index(b"PICTURES!!"), before.index(b"PICTURES!!"))
+                for text in (b"40.6892", b"Jane Roe", b"DATE"):
+                    self.assertIn(text, before)
+                    self.assertNotIn(text, after)
+
+    def test_strip_refuses_videos_it_cannot_clean(self):
+        broken = os.path.join(self.tmp.name, "broken.mp4")
+        with open(broken, "wb") as f:
+            f.write(b"not a video")
+        for src in (broken, self.video("live.mp4", struct.pack(">I4s", 8, b"moof"))):
+            with self.subTest(src=src), self.assertRaises(ValueError):
+                adapter._strip_metadata(src, self.tmp.name, True, True)
+
+    def test_strip_cleans_pictures_and_comments_inside_a_pdf(self):
+        photo, src = (os.path.join(self.tmp.name, name) for name in ("gps.jpg", "report.pdf"))
+        Image.effect_noise((64, 48), 60).save(photo, exif=piexif.dump({"0th": {piexif.ImageIFD.Artist: b"Jane Roe"}}), comment=b"Jane Roe")
+        with fitz.open() as doc:
+            page = doc.new_page()
+            page.insert_image(fitz.Rect(100, 100, 200, 200), filename=photo)
+            page.add_text_annot((72, 72), "keep this").set_info(title="Jane Roe")
+            field = fitz.Widget()
+            field.field_type, field.field_name, field.rect = fitz.PDF_WIDGET_TYPE_TEXT, "email", fitz.Rect(72, 300, 200, 320)
+            page.add_widget(field)
+            xml = doc.get_new_xref()
+            doc.update_object(xml, "<</Type/Metadata/Subtype/XML>>")
+            doc.update_stream(xml, b"<a>Jane Roe</a>")
+            doc.xref_set_key(page.xref, "Metadata", f"{xml} 0 R")
+            doc.save(src)
+        stripped, _, _ = adapter._strip_metadata(src, self.tmp.name, True, True)
+        with fitz.open(src) as before, fitz.open(stripped) as after:
+            self.assertEqual(after[0].get_pixmap().samples, before[0].get_pixmap().samples)
+            self.assertEqual([a.info["content"] for a in after[0].annots()], ["keep this"])
+            self.assertEqual([w.field_name for w in after[0].widgets()], ["email"])
+            for xref in range(1, after.xref_length()):
+                self.assertNotIn("Jane Roe", after.xref_object(xref))
+                if after.xref_is_stream(xref):
+                    self.assertNotIn(b"Jane Roe", after.xref_stream_raw(xref) + after.xref_stream(xref))
+
+    def test_strip_removes_names_kept_outside_the_id3_tag(self):
+        wav, aiff, mp3 = (os.path.join(self.tmp.name, f"note.{ext}") for ext in ("wav", "aiff", "mp3"))
+        name = b"Jane Roe"
+        body = b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 8000, 16000, 2, 16) + b"data" + struct.pack("<I", 4) + b"\1\2\3\4"
+        body += b"".join(kind + struct.pack("<I", 8) + name for kind in (b"bext", b"iXML"))
+        with open(wav, "wb") as f:
+            f.write(b"RIFF" + struct.pack("<I", len(body)) + body)
+        rate = bytes.fromhex("400bfa00000000000000")
+        body = b"AIFFCOMM" + struct.pack(">IhIh", 18, 1, 2, 16) + rate + b"SSND" + struct.pack(">III", 12, 0, 0) + b"\1\2\3\4"
+        body += b"".join(kind + struct.pack(">I", 8) + name for kind in (b"NAME", b"AUTH", b"(c) "))
+        with open(aiff, "wb") as f:
+            f.write(b"FORM" + struct.pack(">I", len(body)) + body)
+        with open(mp3, "wb") as f:
+            f.write((b"\xff\xfb\x90\x00" + bytes(413)) * 8)
+        tags = APEv2()
+        tags["Artist"] = "Jane Roe"
+        tags.save(mp3)
+        for src in (wav, aiff, mp3):
+            with self.subTest(src=src):
+                stripped, _, _ = adapter._strip_metadata(src, self.tmp.name, True, True)
+                with open(stripped, "rb") as f:
+                    data = f.read()
+                self.assertNotIn(name, data)
+                self.assertIn(b"\xff\xfb\x90\x00" if src == mp3 else b"\1\2\3\4", data)
 
     def test_write_read_strip(self):
         out_dir = os.path.join(self.tmp.name, "out")

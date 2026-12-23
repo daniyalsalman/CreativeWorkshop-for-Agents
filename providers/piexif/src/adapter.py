@@ -5,10 +5,13 @@ import os
 import shutil
 import struct
 import sys
+import zlib
 
 import fitz
 import mutagen
+import mutagen.apev2
 import piexif
+from mutagen.aiff import AIFFFile
 from mutagen.easyid3 import EasyID3
 from mutagen.id3 import COMM, TCOP, TIT2, TPE1
 from mutagen.wave import RiffFile
@@ -104,6 +107,127 @@ def _require_single_frame(im):
         raise ValueError("metadata edits require a single-frame image to avoid losing frames")
 
 
+def _boxes(f, start, end):
+    """The boxes an MP4 file is made of, between two positions: kind, position, start of the contents, end."""
+    while start + 8 <= end:
+        f.seek(start)
+        size, kind = struct.unpack(">I4s", f.read(8))
+        body = start + 8
+        if size == 1:
+            size, = struct.unpack(">Q", f.read(8))
+            body += 8
+        stop = end if size == 0 else start + size
+        if stop < body or stop > end:
+            raise ValueError("this video's structure is damaged, so its metadata cannot be removed safely")
+        yield kind, start, body, stop
+        start = stop
+
+
+def _blank(f, start, end):
+    f.seek(start)
+    while start < end:
+        start += f.write(bytes(min(1 << 20, end - start)))
+
+
+def _blank_samples(f, tables):
+    """Erase what one track plays, such as the GPS path an action camera records."""
+    def numbers(kind, skip, code="I"):
+        body, stop = tables[kind]
+        f.seek(body + skip)
+        data = f.read(stop - body - skip)
+        width = struct.calcsize(code)
+        return struct.unpack(f">{len(data) // width}{code}", data[:len(data) // width * width])
+
+    offsets = numbers(b"co64", 8, "Q") if b"co64" in tables else numbers(b"stco", 8)
+    fixed, count, *sizes = numbers(b"stsz", 4)
+    sizes = [fixed] * count if fixed else sizes
+    runs = numbers(b"stsc", 8)
+    runs = list(zip(runs[::3], runs[1::3]))
+    sample = 0
+    for number, offset in enumerate(offsets, start=1):
+        while len(runs) > 1 and runs[1][0] <= number:
+            runs.pop(0)
+        length = sum(sizes[sample:sample + runs[0][1]])
+        sample += runs[0][1]
+        _blank(f, offset, offset + length)
+
+
+def _strip_mp4(path):
+    """Blank the metadata where it stands: the picture and sound stay at the positions the file lists for them."""
+    with open(path, "r+b") as f:
+        found, data_tracks = set(), []
+
+        def visit(start, end, parent, track):
+            for kind, at, body, stop in list(_boxes(f, start, end)):
+                found.add(kind)
+                if kind in (b"udta", b"meta") or (kind == b"uuid" and parent in (b"", b"moov")):
+                    f.seek(at + 4)
+                    f.write(b"free")
+                    _blank(f, body, stop)
+                elif kind == b"trak":
+                    tables = {}
+                    visit(body, stop, kind, tables)
+                    if tables.get("handler") == b"meta":
+                        data_tracks.append(tables)
+                elif kind in (b"moov", b"mdia", b"minf", b"stbl", b"moof", b"traf"):
+                    visit(body, stop, kind, track)
+                elif kind in (b"mvhd", b"tkhd", b"mdhd"):   # when it was recorded
+                    f.seek(body)
+                    _blank(f, body + 4, body + (20 if f.read(1) == b"\1" else 12))
+                elif kind == b"hdlr" and parent == b"mdia":
+                    f.seek(body + 8)
+                    track["handler"] = f.read(4)
+                    _blank(f, body + 24, stop)      # the track's name
+                elif kind in (b"stsz", b"stsc", b"stco", b"co64"):
+                    track[kind] = body, stop
+
+        visit(0, f.seek(0, os.SEEK_END), b"", {})
+        if b"mvhd" not in found:
+            raise ValueError("this is not a readable video or audio file")
+        if data_tracks and b"moof" in found:
+            raise ValueError("this video records data such as its location in fragments, which cannot be removed; convert it first")
+        for tables in data_tracks:
+            _blank_samples(f, tables)
+
+
+def _bare_jpeg(data):
+    """A JPEG without its EXIF, XMP, IPTC and comment blocks. The picture itself is not touched."""
+    out, pos = bytearray(data[:2]), 2
+    while data[pos:pos + 1] == b"\xff" and data[pos + 1] != 0xda:
+        end = pos + 2 + int.from_bytes(data[pos + 2:pos + 4], "big")
+        if data[pos + 1] not in (0xe1, 0xed, 0xfe):
+            out += data[pos:end]
+        pos = end
+    return bytes(out + data[pos:])
+
+
+def _strip_pdf(doc):
+    """Clear the document's own metadata, and what its pages, pictures and comments carry."""
+    doc.set_metadata({})
+    doc.del_xml_metadata()
+    for xref in range(1, doc.xref_length()):
+        keys = doc.xref_get_keys(xref)
+        for key in ("Metadata", "PieceInfo"):
+            if key in keys:
+                doc.xref_set_key(xref, key, "null")
+        if doc.xref_get_key(xref, "Subtype")[1] == "/Image":
+            filters = doc.xref_get_key(xref, "Filter")[1].strip("[]").replace("/", " ").split()
+            if filters and filters[-1] == "DCTDecode" and set(filters[:-1]) <= {"FlateDecode"}:
+                data = doc.xref_stream_raw(xref)
+                for _ in filters[:-1]:
+                    data = zlib.decompress(data)
+                bare = _bare_jpeg(data)
+                if bare != data:
+                    doc.update_stream(xref, bare, new=False, compress=False)
+                    doc.xref_set_key(xref, "Filter", "/DCTDecode")
+    for page in doc:
+        for xref, kind, _ in page.annot_xrefs():
+            if kind != fitz.PDF_ANNOT_WIDGET:       # there these keys name the form field
+                for key in ("T", "M", "CreationDate"):
+                    if key in doc.xref_get_keys(xref):
+                        doc.xref_set_key(xref, key, "null")
+
+
 def _strip_metadata(src, out_dir, keep_icc, keep_orientation):
     ext = os.path.splitext(src)[1].lower().lstrip(".") or "bin"
     out = os.path.join(out_dir, f"stripped.{ext}")
@@ -134,27 +258,34 @@ def _strip_metadata(src, out_dir, keep_icc, keep_orientation):
     if ext == "pdf":
         doc = fitz.open(src)
         try:
-            doc.set_metadata({})
-            doc.del_xml_metadata()
+            _strip_pdf(doc)
             pages = len(doc)
             doc.save(out, garbage=3, deflate=True)
         finally:
             doc.close()
         return out, "pdf", {"pages": pages}
 
+    if ext in ("mp4", "m4a", "m4v", "mov"):
+        shutil.copyfile(src, out)
+        _strip_mp4(out)
+        return out, ext, {"bytes": os.path.getsize(out)}
+
     if ext in _AUDIO_EXTS:
         shutil.copyfile(src, out)
         audio = mutagen.File(out)
         if audio is None:
             raise ValueError("unrecognized audio file")
+        if ext == "mp3":    # first, as an APE tag can hide an older ID3 tag before it
+            mutagen.apev2.delete(out)
         audio.delete()
         if getattr(audio, "pictures", None):  # FLAC keeps artwork outside its tags
             audio.clear_pictures()
             audio.save()
-        if ext == "wav":
+        if ext in ("wav", "aiff"):      # besides ID3: who and what recorded it, comments, XMP
             with open(out, "r+b") as f:
-                for chunk in reversed(RiffFile(f).root.subchunks()):
-                    if chunk.id == "LIST" and chunk.name == "INFO":
+                for chunk in reversed((RiffFile if ext == "wav" else AIFFFile)(f).root.subchunks()):
+                    if (chunk.id.strip() in ("bext", "iXML", "aXML", "axml", "cart", "_PMX", "NAME", "AUTH", "(c)", "ANNO", "COMT", "APPL")
+                            or (chunk.id == "LIST" and chunk.name == "INFO")):
                         chunk.delete()
         return out, ext, {"bytes": os.path.getsize(out)}
 
