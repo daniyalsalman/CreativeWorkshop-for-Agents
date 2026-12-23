@@ -249,6 +249,15 @@ class Adapter(unittest.TestCase):
         alpha = _open_copy(out["path"]).convert("RGBA").getchannel("A")
         self.assertEqual(alpha.tobytes(), bytes([0, 255]))
 
+    def test_webp_conversion_preserves_png_transparent_color(self):
+        image = Image.new("RGB", (2, 1), (10, 20, 30))
+        image.putpixel((1, 0), (40, 50, 60))
+        image.save(self.rgba, transparency=(10, 20, 30))
+        settings = {"format": "webp", "quality": 90}
+        out = self.invoke("image.format.convert@1", settings)["result"]["outputs"]["image"]
+        alpha = _open_copy(out["path"]).convert("RGBA").getchannel("A")
+        self.assertEqual(alpha.tobytes(), bytes([0, 255]))
+
     def test_jpeg_flattens_transparency_onto_white(self):
         out = self.invoke("image.format.convert@1", {"format": "jpeg", "quality": 90})["result"]["outputs"]["image"]
         self.assertEqual(_open_copy(out["path"]).mode, "RGB")
@@ -546,6 +555,16 @@ class Adapter(unittest.TestCase):
                 self.assertEqual(result.getchannel("A").tobytes(), bytes([0, 255]))
                 self.assertEqual(result.getpixel((1, 0)), image.convert("RGBA").getpixel((1, 0)))
                 self.assertTrue(out["props"]["has_alpha"])
+
+    def test_format_conversion_rejects_multipage_tiff_before_writing(self):
+        path = os.path.join(self.dir, "pages.tiff")
+        pages = [Image.new("RGB", (8, 8), color) for color in ("red", "green", "blue")]
+        pages[0].save(path, save_all=True, append_images=pages[1:])
+        settings = {"format": "tiff", "quality": 90}
+        response = self.invoke("image.format.convert@1", settings, path)
+        self.assertNotIn("result", response)
+        self.assertIn("single-frame", response["error"]["data"]["message"])
+        self.assertCountEqual(os.listdir(self.dir), ["in.png", "pages.tiff"])
 
     def test_compress_web_budget_rejects_animation_before_writing(self):
         path = os.path.join(self.dir, "animation.webp")
