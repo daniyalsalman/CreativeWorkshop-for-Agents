@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+from difflib import SequenceMatcher
 
 import fitz
 import numpy as np
@@ -49,6 +50,46 @@ def _run_ocr(image_input, min_confidence):
     return items
 
 
+def _plain(text):
+    return "".join(c for c in text.casefold() if c.isalnum())
+
+
+def _page_words(page):
+    """The words the page already holds, where they are displayed. Text that cannot be read back does not count."""
+    words = [(fitz.Rect(w[:4]) * page.rotation_matrix, _plain(w[4])) for w in page.get_text("words")]
+    return [(rect.normalize(), text) for rect, text in words if text]
+
+
+def _new_text(text, box, words):
+    """The parts of a recognised line that the page does not hold yet, each with its place in the line, from 0 to 1."""
+    on_line = [(rect, word) for rect, word in words
+               if box.y0 < (rect.y0 + rect.y1) / 2 < box.y1 and box.x0 < (rect.x0 + rect.x1) / 2 < box.x1]
+    on_line.sort(key=lambda w: w[0].y0 if _is_upright(text, box) else w[0].x0)
+    line = _plain(text)
+    # Upside-down lines hold their words from right to left.
+    held = max(({i for block in SequenceMatcher(None, line, "".join(order), autojunk=False).get_matching_blocks()
+                 for i in range(block.a, block.a + block.size)}
+                for order in ([w for _, w in on_line], [w for _, w in reversed(on_line)])), key=len)
+    parts, joined, at, seen = [], False, 0, 0
+    for token in text.split(" "):
+        size = len(_plain(token))
+        # Recognition misreads some letters, so most of a word is enough.
+        if len(held & set(range(seen, seen + size))) >= 0.6 * size and on_line:
+            joined = False
+        elif joined:
+            parts[-1] = (f"{parts[-1][0]} {token}", parts[-1][1])
+        else:
+            parts.append((token, at / len(text)))
+            joined = True
+        at += len(token) + 1
+        seen += size
+    return parts
+
+
+def _is_upright(text, box):
+    return len(text) > 2 and box.height > 1.5 * box.width
+
+
 def invoke(params):
     cap = params["capability"]
     s = params.get("settings") or {}
@@ -85,6 +126,7 @@ def invoke(params):
                 pix = page.get_pixmap(dpi=dpi, alpha=False)
                 arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
                 items = _run_ocr(arr, min_conf)
+                words = _page_words(page)
                 for item in items:
                     pts = item["box"]
                     xs = [p[0] for p in pts]
@@ -92,17 +134,23 @@ def invoke(params):
                     x0 = min(xs) * scale
                     y1 = max(ys) * scale
                     box_h = max(4.0, (max(ys) - min(ys)) * scale)
-                    # OCR boxes are in the displayed page; insert_text wants unrotated coordinates.
-                    page.insert_text(
-                        fitz.Point(x0, y1) * page.derotation_matrix,
-                        item["text"],
-                        rotate=page.rotation,
-                        # Helvetica stores anything beyond Latin-1 as dots.
-                        fontname="helv" if all(ord(c) < 256 for c in item["text"]) else "china-s",
-                        fontsize=max(4.0, min(72.0, box_h * 0.85)),
-                        render_mode=3,
-                    )
-                    total_lines += 1
+                    box = fitz.Rect(x0, min(ys) * scale, max(xs) * scale, y1)
+                    parts = _new_text(item["text"], box, words)
+                    upright = _is_upright(item["text"], box)
+                    for text, place in parts:
+                        start = fitz.Point(x0, box.y0 + box.height * place) if upright else \
+                            fitz.Point(x0 + box.width * place, y1)
+                        # OCR boxes are in the displayed page; insert_text wants unrotated coordinates.
+                        page.insert_text(
+                            start * page.derotation_matrix,
+                            text,
+                            rotate=(page.rotation + (270 if upright else 0)) % 360,
+                            # Helvetica stores anything beyond Latin-1 as dots.
+                            fontname="helv" if all(ord(c) < 256 for c in text) else "china-s",
+                            fontsize=max(4.0, min(72.0, (box.width if upright else box_h) * 0.85)),
+                            render_mode=3,
+                        )
+                    total_lines += bool(parts)
             out = os.path.join(out_dir, "searchable.pdf")
             pages = len(doc)
             doc.save(out, deflate=True, garbage=3)

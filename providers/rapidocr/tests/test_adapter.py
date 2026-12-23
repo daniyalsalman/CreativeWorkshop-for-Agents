@@ -63,6 +63,58 @@ class TestRapidOcrAdapter(unittest.TestCase):
             doc.close()
         self.assertIn("HELLO", extracted.upper())
 
+    def _searchable(self, doc):
+        path = os.path.join(self.tmp.name, "in.pdf")
+        doc.save(path)
+        result = adapter.invoke({
+            "capability": "document.ocr.searchable-pdf@1", "inputs": {"document": {"path": path}},
+            "settings": {}, "output_dir": self.tmp.name})["outputs"]["document"]
+        with open(result["path"], "rb") as f:
+            return fitz.open("pdf", f.read()), result["props"]["ocr_lines"]
+
+    @staticmethod
+    def _page(real, scanned, rotation=0):
+        scan = fitz.open()
+        page = scan.new_page(width=400, height=200)
+        for x, y, text in scanned:
+            page.insert_text((x, y), text, fontsize=20)
+        doc = fitz.open()
+        page = doc.new_page(width=400, height=200)
+        page.insert_image(page.rect, pixmap=scan[0].get_pixmap(dpi=200))
+        for x, y, text in real:
+            page.insert_text((x, y), text, fontsize=20)
+        page.set_rotation(rotation)
+        return doc
+
+    def test_only_missing_text_is_added(self):
+        invoice, total = (40, 60, "INVOICE 4821"), (40, 130, "Total due 250")
+        cases = {
+            "text only": ([invoice, total], [], 0, 0),
+            "text and scan": ([invoice], [total], 0, 1),
+            "one line": ([(40, 60, "Name:")], [(110, 60, "Jonathan Smith")], 0, 1),
+            "same word twice": ([(30, 60, "Rent 250")], [(125, 60, "250 paid")], 0, 1),
+            "same line elsewhere": ([invoice], [(40, 130, "INVOICE 4821")], 0, 1),
+            "sideways": ([(40, 60, "Name:")], [(110, 60, "Jonathan Smith")], 90, 1),
+            "upside down": ([invoice], [total], 180, 1),
+        }
+        for name, (real, scanned, rotation, added) in cases.items():
+            with self.subTest(name):
+                first, lines = self._searchable(self._page(real, scanned, rotation))
+                self.assertEqual(lines, added)
+                expected = "".join(text for _, _, text in real + scanned)
+                squeeze = lambda text: sorted("".join(text.split()))  # noqa: E731
+                self.assertEqual(squeeze(first[0].get_text()), squeeze(expected))
+                again, lines = self._searchable(first)
+                self.assertEqual(lines, 0)
+                self.assertEqual(again[0].get_text(), first[0].get_text())
+
+    def test_text_that_does_not_match_the_page_is_not_trusted(self):
+        doc = self._page([], [(40, 60, "INVOICE 4821")])
+        doc[0].insert_text((40, 60), "zzqx kkwv", fontsize=20, render_mode=3)
+        result, lines = self._searchable(doc)
+        self.assertEqual(lines, 1)
+        self.assertIn("INVOICE", result[0].get_text())
+
     def test_boxes_of_a_tagged_photo_fit_the_upright_picture(self):
         results = []
         for orientation, stored in ((1, None), (6, Image.Transpose.ROTATE_90), (3, Image.Transpose.ROTATE_180)):
