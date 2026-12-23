@@ -228,10 +228,14 @@ class Pipeline:
         steps, outputs = self._link(recipe, constraints)
         refs = self._inputs(recipe, files)
         workspace = (constraints or {}).get("workspace", "")
+
+        def locate(path):
+            return os.path.abspath(os.path.join(workspace, os.path.expanduser(path)))
+
         for step in steps:
             for port, wire in step["wires"].items():
                 if wire[0] == "file":
-                    path = os.path.abspath(os.path.join(workspace, os.path.expanduser(wire[1])))
+                    path = locate(wire[1])
                     if not os.path.isfile(path):
                         raise _error("input.not-found", f"no file at {path}", f"check {port}", step["where"])
                     step["wires"][port] = ("ref", self.store.put(path, self.registry.type_for_file(path) or "Any"))
@@ -240,7 +244,7 @@ class Pipeline:
                 if not isinstance(value, str) or not value.strip():
                     continue
                 if name in ("extra_audio", "extra_images", "extra_pdfs", "extra_videos"):
-                    paths = value.split(",")
+                    paths = _split_paths(value, locate)
                 elif name.endswith("_path") or name in ("reference", "second_video"):
                     paths = [value]
                 else:
@@ -249,7 +253,7 @@ class Pipeline:
                 for item in paths:
                     if not item.strip():
                         continue
-                    path = os.path.abspath(os.path.join(workspace, os.path.expanduser(item.strip())))
+                    path = locate(item.strip())
                     if not os.path.isfile(path):
                         raise _error("input.not-found", f"no file at {path}", f"check {name}", step["where"])
                     if step["deterministic"]:
@@ -280,6 +284,45 @@ class Pipeline:
             if block_id:
                 return block_id, [block_id]
         return None, candidates
+
+
+def _split_paths(value, locate):
+    """Prefer the shortest existing name that leaves a valid list, including empty slots."""
+    pieces = value.split(",")
+    count = len(pieces)
+
+    def name(start, end):
+        return ",".join(pieces[start:end]).strip()
+
+    def file_end(start, ends):
+        for end in ends:
+            path = name(start, end)
+            if not path or os.path.isfile(locate(path)):
+                return end
+
+    # Build valid suffixes backwards. Try the nearest boundary first, as in the original list.
+    whole = {count: count}
+    for start in reversed(range(count)):
+        end = file_end(start, reversed(whole))
+        if end:
+            whole[start] = end
+
+    paths, start = [], 0
+    while start < count:
+        end = whole.get(start) or file_end(start, range(start + 1, count + 1))
+        if not end:
+            # Report the first missing name, without splitting an existing folder at a dot.
+            limit = next(e for e in reversed(whole) if e > start)
+            folder = os.path.dirname(name(start, limit))
+            first = start + (folder.count(",") if folder and os.path.isdir(locate(folder)) else 0)
+            end = next((e for e in range(first + 1, limit)
+                        if os.path.splitext(pieces[e - 1].strip())[1][1:].isalnum()), limit)
+            paths.append(name(start, end))
+            break
+        if path := name(start, end):
+            paths.append(path)
+        start = end
+    return paths
 
 
 def _check_shape(recipe, target):

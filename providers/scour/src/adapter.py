@@ -286,9 +286,9 @@ def _compose(outer, inner):
     return (a * g + c * h, b * g + d * h, a * i + c * j, b * i + d * j, a * k + c * l + e, b * k + d * l + f)
 
 
-# The settings that decide how far a stroke reaches, with their values where nothing sets them.
-_STROKE = {"font-size": 16.0, "stroke": "none", "stroke-width": 1.0, "stroke-linejoin": "miter", "stroke-linecap": "butt",
-           "stroke-miterlimit": 4.0, "stroke-dasharray": "none", "vector-effect": "none"}
+# Presentation settings that can extend a shape beyond its geometry.
+_STYLE = {"font-size": 16.0, "stroke": "none", "stroke-width": 1.0, "stroke-linejoin": "miter", "stroke-linecap": "butt",
+          "stroke-miterlimit": 4.0, "stroke-dasharray": "none", "vector-effect": "none", "filter": "none"}
 _LEAST = {"stroke-width": 0, "stroke-miterlimit": 1}
 _UNITS = {"": 1.0, "px": 1.0, "pt": 96 / 72, "pc": 16.0, "in": 96.0, "cm": 96 / 2.54, "mm": 96 / 25.4, "q": 96 / 101.6}
 
@@ -306,23 +306,25 @@ def _uncomment(css):
 
 
 def _declared(css):
-    """The stroke settings in a list of CSS declarations: the plain ones and the !important ones."""
+    """The presentation settings in a list of CSS declarations: the plain ones and the !important ones."""
     plain, important = {}, {}
-    for item in _uncomment(css).lower().split(";"):
+    for item in _uncomment(css).split(";"):
         name, _, value = item.partition(":")
         value, bang, _ = value.partition("!")
-        name, value = name.strip(), value.strip()
+        name, value = name.strip().lower(), value.strip()
+        if name != "filter" or "(" not in value:  # a URL fragment is a case-sensitive id
+            value = value.lower()
         if name in _LEAST and value not in ("initial", "inherit", "unset", "revert", "revert-layer"):
             size = _length(value)
             if size is None or size < _LEAST[name]:  # renderers skip these, so a setting underneath still counts
                 continue
-        if name in _STROKE and value:
+        if name in _STYLE and value:
             (important if bang else plain)[name] = value
     return plain, important
 
 
-def _stroke_rules(root, media):
-    """The CSS rules about strokes as (strength, selector, settings), listed under the last #id, .class or tag they ask for."""
+def _style_rules(root, media):
+    """The CSS rules about strokes and filters as (strength, selector, settings), listed under the last #id, .class or tag they ask for."""
     rules, order = {}, itertools.count()
     for elem in filter(_is_style, root.iter()):
         css = _uncomment(elem.text or "").replace("<!--", "").replace("-->", "")
@@ -359,11 +361,11 @@ def _matches(elem, selector, parents):
     return elem is not None
 
 
-def _own_stroke(elem, rules, parents):
-    """The stroke settings on this element itself. Attributes give way to CSS rules, those to inline style, and all to !important."""
+def _own_style(elem, rules, parents):
+    """The presentation settings on this element itself. Attributes give way to CSS rules, those to inline style, and all to !important."""
     keys = {"*", elem.tag.split("}")[-1], f"#{elem.get('id')}", *(f".{name}" for name in (elem.get("class") or "").split())}
     matching = sorted(rule for key in keys for rule in rules.get(key, ()) if _matches(elem, rule[1], parents))
-    layers = [_declared(";".join(f"{name}:{elem.get(name)}" for name in _STROKE if elem.get(name))),
+    layers = [_declared(";".join(f"{name}:{elem.get(name)}" for name in _STYLE if elem.get(name))),
               *(settings for _, _, settings in matching), _declared(elem.get("style") or "")]
     own = {}
     for layer in (*(plain for plain, _ in layers), *(important for _, important in layers)):
@@ -379,12 +381,14 @@ def _own_stroke(elem, rules, parents):
 
 def _inherit(parent, own):
     """The settings an element is drawn with, given those of the element around it."""
-    if not own and parent["vector-effect"] == "none":
+    if not own and parent["vector-effect"] == parent["filter"] == "none":
         return parent
-    style = {**parent, "vector-effect": "none"}  # the only one that is not passed down
+    style = {**parent, "vector-effect": "none", "filter": "none"}
     for name, value in sorted(own.items()):  # font-size comes first: widths in em need it
         if value == "initial":
-            style[name] = _STROKE[name]
+            style[name] = _STYLE[name]
+        elif name == "filter" and value == "inherit":
+            style[name] = parent[name]
         elif value not in ("inherit", "unset", "revert", "revert-layer"):
             if name == "font-size":
                 value = _length(value, style[name], style[name]) or style[name]
@@ -420,39 +424,57 @@ def _canvas(root):
     return box[2:] if len(box) == 4 else (_f(root.get("width"), 100.0), _f(root.get("height"), 100.0))
 
 
-def _walk(root, media=False):
-    """Every element that is drawn, with its matrix and stroke settings. Shapes in <defs> or a <symbol> only show where a <use> draws them."""
-    ids, canvas, uses = {e.get("id"): e for e in root.iter() if e.get("id")}, _canvas(root), itertools.count(1)
-    rules, parents = _stroke_rules(root, media), {child: parent for parent in root.iter() for child in parent}
-    own = functools.cache(lambda elem: _own_stroke(elem, rules, parents))
+_IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 
-    def walk(elem, matrix, style, drawing):
+
+def _walk(root, media, fixed):
+    """Shapes and filter regions in drawing order, including each instance drawn through <use>."""
+    ids, canvas, uses = {e.get("id"): e for e in root.iter() if e.get("id")}, _canvas(root), itertools.count(1)
+    rules, parents = _style_rules(root, media), {child: parent for parent in root.iter() for child in parent}
+    own = functools.cache(lambda elem: _own_style(elem, rules, parents))
+
+    @functools.cache
+    def filters(value):
+        refs = re.findall(r"""url\(\s*['"]?#([^'")\s]+)['"]?\s*\)""", value, re.I)
+        return [ids[key] for key in refs if key in ids and ids[key].tag.split("}")[-1].lower() == "filter"]
+
+    def walk(elem, matrix, style, drawing, active, use=None):
         tag = elem.tag.split("}")[-1].lower()
-        if tag in _NON_RENDERED:
+        if tag in _NON_RENDERED and not (tag == "symbol" and use is not None):
             return
         drawing = drawing | {f"#{elem.get('id')}"}
-        matrix = _compose(matrix, _transform(elem.get("transform")))
+        local = _transform(elem.get("transform"))
+        if tag == "use":
+            local = _compose(local, (1.0, 0.0, 0.0, 1.0, _f(elem.get("x")), _f(elem.get("y"))))
+        elif tag == "symbol":
+            local = _compose(local, _symbol_fit(elem, use, canvas))
+        matrix = _compose(matrix, local)
         style = _inherit(style, own(elem))
-        yield elem, matrix, style
-        for child in elem:
-            yield from walk(child, matrix, style, drawing)
-        if tag != "use":
-            return
-        link = (elem.get("href") or elem.get("{http://www.w3.org/1999/xlink}href") or "").strip()
-        target = ids.get(link[1:]) if link.startswith("#") else None
-        if target is None or link in drawing:  # a <use> that draws itself is an error renderers skip
-            return
-        if next(uses) > _MAX_USES:  # <use> inside <use> can double at every level
-            raise ValueError(f"this SVG repeats its artwork through <use> more than {_MAX_USES} times, too many to measure")
-        matrix = _compose(matrix, (1.0, 0.0, 0.0, 1.0, _f(elem.get("x")), _f(elem.get("y"))))
-        if target.tag.split("}")[-1].lower() != "symbol":
-            yield from walk(target, matrix, style, drawing)
-            return
-        matrix = _compose(matrix, _compose(_transform(target.get("transform")), _symbol_fit(target, elem, canvas)))
-        for child in target:
-            yield from walk(child, matrix, _inherit(style, own(target)), drawing | {link})
 
-    return walk(root, (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), _STROKE, frozenset())
+        # A filter measures the geometry in its own coordinates, before its rotation or scale.
+        # Keep an independent box for every instance, even when two uses share the same XML.
+        active = [(box, _compose(relative, local)) for box, relative in active]
+        regions = [(flt, _empty_box()) for flt in filters(style["filter"])]
+        active.extend((box, _IDENTITY) for _, box in regions)
+        pts, outline = _shape_points(elem)
+        for box, relative in active:
+            _cover(box, pts, relative)
+        yield pts, outline, matrix, style
+
+        for child in elem:
+            yield from walk(child, matrix, style, drawing, active)
+        if tag == "use":
+            link = (elem.get("href") or elem.get("{http://www.w3.org/1999/xlink}href") or "").strip()
+            target = ids.get(link[1:]) if link.startswith("#") else None
+            if target is not None and link not in drawing:
+                if next(uses) > _MAX_USES:  # <use> inside <use> can double at every level
+                    raise ValueError(f"this SVG repeats its artwork through <use> more than {_MAX_USES} times, too many to measure")
+                yield from walk(target, matrix, style, drawing, active, elem)
+        for flt, box in regions:
+            if box[0] <= box[2]:
+                yield _filter_region(flt, ids, box, canvas, fixed), "", matrix, style
+
+    return walk(root, _IDENTITY, _STYLE, frozenset(), ())
 
 
 def _trace(points, sweep, axes):
@@ -619,24 +641,59 @@ def _shape_points(elem):
     return [], ""
 
 
+def _filter_region(flt, ids, box, canvas, fixed):
+    """Resolve the filter template before deciding which coordinate system its lengths use."""
+    attrs, seen, node = {}, set(), flt
+    while node is not None and node not in seen:
+        seen.add(node)
+        for name in ("x", "y", "width", "height", "filterUnits"):
+            if node.get(name) is not None:
+                attrs.setdefault(name, node.get(name))
+        link = (node.get("href") or node.get("{http://www.w3.org/1999/xlink}href") or "").strip()
+        node = ids.get(link[1:]) if link.startswith("#") else None
+
+    user_space = attrs.get("filterUnits") == "userSpaceOnUse"
+
+    def size(name, full, default):
+        raw = attrs.get(name, default)
+        value = _length(raw, full=full)
+        if value is None:
+            raw, value = default, _length(default, full=full)
+        if user_space and raw.strip().endswith("%"):
+            # Freeze percentages against the original viewport, after all templates have been read.
+            fixed.setdefault(flt, {})[name] = f"{value:.12g}"
+        return value
+
+    width, height = canvas if user_space else (1, 1)
+    x, y = size("x", width, "-10%"), size("y", height, "-10%")
+    w, h = size("width", width, "120%"), size("height", height, "120%")
+    if not user_space:
+        left, top, right, bottom = box
+        x, y = left + x * (right - left), top + y * (bottom - top)
+        w, h = w * (right - left), h * (bottom - top)
+    return _box(x, y, x + w, y + h) if w > 0 and h > 0 else []
+
+
+def _empty_box():
+    return [math.inf, math.inf, -math.inf, -math.inf]
+
+
+def _cover(bounds, pts, matrix):
+    x0, y0, x1, y1 = bounds
+    a, b, c, d, e, f = matrix
+    for px, py in pts:
+        x, y = round(a * px + c * py + e, 9) + 0.0, round(b * px + d * py + f, 9) + 0.0  # no "-3e-16" after a rotate
+        x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
+    bounds[:] = x0, y0, x1, y1
+
+
 def _crop_svg(svg_text, padding):
     root = ET.fromstring(svg_text)
-    x0 = y0 = math.inf
-    x1 = y1 = -math.inf
-    strokes = []
-
-    def cover(pts, matrix):
-        nonlocal x0, y0, x1, y1
-        a, b, c, d, e, f = matrix
-        for px, py in pts:
-            x, y = round(a * px + c * py + e, 9) + 0.0, round(b * px + d * py + f, 9) + 0.0  # no "-3e-16" after a rotate
-            x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
-
+    bounds, strokes, fixed = _empty_box(), [], {}
     for media in {False, "@media" in svg_text}:  # such rules depend on the viewer, so fit the artwork with and without them
-        for elem, matrix, style in _walk(root, media):
-            pts, outline = _shape_points(elem)
+        for pts, outline, matrix, style in _walk(root, media, fixed):
             if not outline or style["stroke"] in ("none", "transparent") or not style["stroke-width"]:
-                cover(pts, matrix)
+                _cover(bounds, pts, matrix)
                 continue
             outline = _path_points(outline)[1]
             strokes.append((outline, matrix, style))
@@ -647,9 +704,12 @@ def _crop_svg(svg_text, padding):
                            for pieces, closed in outline]
                 strokes.append((outline, (1.0, 0.0, 0.0, 1.0, e, f), style))
     for outline, matrix, style in strokes:  # first where each line starts, which leaves most of a large drawing well inside
-        cover([points[0] for pieces, _ in outline for points, sweep in pieces if not sweep], matrix)
+        _cover(bounds, [points[0] for pieces, _ in outline for points, sweep in pieces if not sweep], matrix)
     for outline, matrix, style in strokes:
-        cover(_stroke_points(outline, matrix, style, (x0, y0, x1, y1)), matrix)
+        _cover(bounds, _stroke_points(outline, matrix, style, bounds), matrix)
+    for flt, lengths in fixed.items():
+        flt.attrib.update(lengths)
+    x0, y0, x1, y1 = bounds
     if x0 <= x1:
         min_x, max_x = x0 - padding, x1 + padding
         min_y, max_y = y0 - padding, y1 + padding

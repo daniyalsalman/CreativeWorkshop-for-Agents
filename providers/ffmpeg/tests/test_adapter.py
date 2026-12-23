@@ -806,6 +806,20 @@ class FFmpegAdapterTests(unittest.TestCase):
         res = self.invoke("audio.master.normalize@1", "audio", self.audio)
         self.assertEqual(res["result"]["outputs"]["audio"]["props"]["sample_rate"], 16000)
 
+    def test_extra_clips_may_have_commas_in_their_names(self):
+        folder = os.path.join(self.tmp, "Rome, Italy")
+        os.mkdir(folder)
+        for capability, port, setting, source in (
+            ("video.timeline.concat@1", "video", "extra_videos", self.video),
+            ("video.transition.crossfade@1", "video", "extra_videos", self.video),
+            ("audio.edit.concat@1", "audio", "extra_audio", self.audio),
+            ("audio.mix.tracks@1", "audio", "extra_audio", self.audio),
+        ):
+            with self.subTest(capability=capability):
+                ext = os.path.splitext(source)[1]
+                clips = [shutil.copy(source, os.path.join(folder, name + ext)) for name in ("one", "two, three")]
+                self.assertIn("result", self.invoke(capability, port, source, {setting: ", ".join(clips)}))
+
     def test_layered_audio_offset_delays_all_surround_channels(self):
         bed = os.path.join(self.tmp, "surround-bed.wav")
         layer = os.path.join(self.tmp, "surround-layer.wav")

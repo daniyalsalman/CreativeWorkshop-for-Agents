@@ -25,7 +25,7 @@ bindings:
   - vector.svg.crop-to-content@1
   - vector.analyze.properties@1
 
-version: 0.2.3
+version: 0.2.4
 status: experimental
 license: Apache-2.0
 maintainers: []
