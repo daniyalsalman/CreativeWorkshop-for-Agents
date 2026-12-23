@@ -4,7 +4,6 @@ import heapq
 import io
 import json
 import os
-import re
 import shutil
 import struct
 import sys
@@ -284,20 +283,13 @@ def _bare_jpeg(data):
     raise ValueError("incomplete embedded JPEG")
 
 
-def _clean_pdf_image(doc, xref):
+def _clean_pdf_image(image, names):
     """Undo only the wrappers around a JPEG, then restore them and their decode parameters."""
-    kind, raw = doc.xref_get_key(xref, "Filter")
-    filters = raw
-    if kind == "xref":
-        filters = doc.xref_object(int(raw.split()[0]), compressed=True)
-    if filters.startswith("["):
-        filters = re.sub(r"(\d+)\s+\d+\s+R", lambda m: doc.xref_object(int(m[1]), compressed=True), filters)
-    names = filters.strip("[]").replace("/", " ").split()
     if not any(n in ("DCTDecode", "DCT") for n in names):
         return
     if names[-1] not in ("DCTDecode", "DCT"):
         raise ValueError("unsupported embedded JPEG filter order")
-    data = doc.xref_stream_raw(xref)
+    data = image.read_raw_bytes()
     wrappers = []
     for name in names[:-1]:
         if name in ("ASCII85Decode", "A85"):
@@ -318,30 +310,36 @@ def _clean_pdf_image(doc, xref):
     if bare != data:
         for wrap in reversed(wrappers):
             bare = wrap(bare)
-        params = doc.xref_get_key(xref, "DecodeParms")
-        doc.update_stream(xref, bare, new=False, compress=False)
-        doc.xref_set_key(xref, "Filter", raw)
-        if params[0] != "null":
-            doc.xref_set_key(xref, "DecodeParms", params[1])
+        image.write(bare, filter=image.Filter, decode_parms=image.get("/DecodeParms"))
 
 
-def _strip_pdf(doc):
-    """Clear the document's own metadata, and what its pages, pictures and comments carry."""
-    doc.set_metadata({})
-    doc.del_xml_metadata()
-    for xref in range(1, doc.xref_length()):
-        keys = doc.xref_get_keys(xref)
-        for key in ("Metadata", "PieceInfo"):
-            if key in keys:
-                doc.xref_set_key(xref, key, "null")
-        if doc.xref_get_key(xref, "Subtype")[1] == "/Image":
-            _clean_pdf_image(doc, xref)
-    for page in doc:
-        for xref, kind, _ in page.annot_xrefs():
-            if kind != fitz.PDF_ANNOT_WIDGET:       # there these keys name the form field
-                for key in ("T", "M", "CreationDate"):
-                    if key in doc.xref_get_keys(xref):
-                        doc.xref_set_key(xref, key, "null")
+def _strip_pdf(src, out):
+    """Clear identifying data and keep pictures, annotations and form fields intact."""
+    import pikepdf
+
+    def remove(obj, *keys):
+        for key in keys:
+            if key in obj:
+                del obj[key]
+
+    with pikepdf.open(src) as doc:
+        remove(doc.trailer, "/Info", "/ID")
+        for page in doc.pages:
+            # Give inline photos their own stream, including those inside nested forms.
+            page.externalize_inline_images(min_size=0, shallow=False)
+            for annot in page.obj.get("/Annots", []):
+                if annot.get("/Subtype") != "/Widget":  # /T names a form field
+                    remove(annot, "/T", "/M", "/CreationDate")
+        for obj in doc.objects:
+            if isinstance(obj, (pikepdf.Dictionary, pikepdf.Stream)):
+                remove(obj, "/Metadata", "/PieceInfo")
+                if isinstance(obj, pikepdf.Stream) and obj.get("/Subtype") == "/Image":
+                    filters = obj.get("/Filter")
+                    if filters is not None:
+                        names = list(filters) if isinstance(filters, pikepdf.Array) else [filters]
+                        _clean_pdf_image(obj, [str(name).lstrip("/") for name in names])
+        doc.save(out, deterministic_id=True)
+        return len(doc.pages)
 
 
 def _strip_metadata(src, out_dir, keep_icc, keep_orientation):
@@ -372,13 +370,7 @@ def _strip_metadata(src, out_dir, keep_icc, keep_orientation):
             return out, ext, {"width": clean.width, "height": clean.height, "mode": clean.mode}
 
     if ext == "pdf":
-        doc = fitz.open(src)
-        try:
-            _strip_pdf(doc)
-            pages = len(doc)
-            doc.save(out, garbage=3, deflate=True)
-        finally:
-            doc.close()
+        pages = _strip_pdf(src, out)
         return out, "pdf", {"pages": pages}
 
     if ext in ("mp4", "m4a", "m4v", "mov"):

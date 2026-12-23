@@ -403,6 +403,35 @@ class TestPiexifAdapter(unittest.TestCase):
                     self.assertNotIn(b"Jane Roe", cleaned)
                     self.assertNotIn(b"Exif\0", cleaned)
 
+    def test_strip_cleans_inline_jpegs_in_pages_and_forms(self):
+        photo = io.BytesIO()
+        Image.effect_noise((80, 48), 60).save(photo, "JPEG", exif=piexif.dump({
+            "0th": {piexif.ImageIFD.Artist: b"Jane Roe"}, "GPS": {piexif.GPSIFD.GPSLatitudeRef: b"N"}}))
+        for nested in (False, True):
+            with self.subTest(nested=nested), fitz.open() as doc:
+                page = doc.new_page(width=200, height=160)
+                page.insert_text((14, 28), "Keep this")
+                data = (b"q 160 0 0 96 10 18 cm BI /W 80 /H 48 /BPC 8 /CS /G /F [/A85 /DCT] ID\n"
+                        + base64.a85encode(photo.getvalue()) + b"~>\nEI Q\n")
+                if nested:
+                    form = doc.get_new_xref()
+                    doc.update_object(form, "<</Subtype/Form/Type/XObject/BBox[0 0 200 160]/Resources<<>>>>")
+                    doc.update_stream(form, data)
+                    resources = int(doc.xref_get_key(page.xref, "Resources")[1].split()[0])
+                    doc.xref_set_key(resources, "XObject", f"<</Draw {form} 0 R>>")
+                    data = b"q /Draw Do Q"
+                ref = page.get_contents()[0]
+                doc.update_stream(ref, doc.xref_stream(ref) + data)
+                src = Path(self.tmp.name, "inline.pdf")
+                doc.save(src)
+                stripped, _, _ = adapter._strip_metadata(str(src), self.tmp.name, True, True)
+                with fitz.open(stripped) as out:
+                    self.assertEqual(page.get_pixmap().samples, out[0].get_pixmap().samples)
+                    self.assertEqual(page.get_text(), out[0].get_text())
+                    image = next(b["image"] for b in out[0].get_text("dict")["blocks"] if b["type"] == 1)
+                    self.assertFalse(piexif.load(image)["GPS"])
+                    self.assertNotIn(b"Jane Roe", image)
+
     def test_strip_removes_stacked_mp3_tags_and_keeps_every_frame(self):
         path = Path(self.tmp.name, "tagged.mp3")
         frames = (b"\xff\xfb\x90\x00" + bytes(413)) * 8
