@@ -2,6 +2,7 @@
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -9,7 +10,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from pypdf import PdfReader
 from reportlab.pdfgen import textobject
+from xhtml2pdf import reportlab_paragraph
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
@@ -97,6 +100,77 @@ class Xhtml2PdfTests(unittest.TestCase):
         self.assertIn("result", self.convert(style + "<p>Creative</p>"))
         res = self.convert(style + "<p>Caf\u00e9</p>")
         self.assertIn("cannot draw these characters: '\u00e9'", res["error"]["message"])
+
+    def test_content_that_would_be_missing_stops_the_conversion(self):
+        pages = {
+            "photo.png": "<img src='photo.png'>",
+            "https://example.com/a.png": "<table><tr><td><img src='https://example.com/a.png'></td></tr></table>",
+            "back.png": "<p style='background-image:url(back.png)'>text</p>",
+            "dot.png": "<ul style='list-style-image:url(dot.png)'><li>text</li></ul>",
+            "print.css": "<link rel='stylesheet' href='print.css'><p>text</p>",
+            "theme.css": "<style>@import url('theme.css');</style><p>text</p>",
+            "an image on the page cannot be read": "<img src='data:image/png;base64,AAAA'>",
+            "inner.png": "<svg width='20' height='20'><image href='inner.png' width='20' height='20'/></svg>",
+            "<use> icons.svg#a": "<svg width='20' height='20'><use href='icons.svg#a'/></svg>",
+            "<foreignObject>": "<svg width='20' height='20'><foreignObject><p>text</p></foreignObject></svg>",
+            "<object>": "<object data='chart.svg'></object>",
+        }
+        for name, html in pages.items():
+            with self.subTest(name=name):
+                src = os.path.join(self.tmp, "page.html")
+                with open(src, "w", encoding="utf-8") as f:
+                    f.write(html)
+                with patch.object(adapter.files.NetworkFileUri, "get_data", return_value=None), \
+                        self.assertRaisesRegex(adapter.MissingResource, re.escape(name)):
+                    adapter.html_to_pdf(src, {}, self.tmp)
+                self.assertEqual(os.listdir(self.tmp), ["page.html"])
+        self.assertIn("data: URLs", self.convert(pages["photo.png"])["error"]["data"]["fix"])
+        self.assertFalse(hasattr(adapter.parser, "pisaTagSVG"))
+
+    def test_embedded_images_and_unused_links_convert(self):
+        svg = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Crect width='9' height='9'/%3E%3C/svg%3E"
+        with open(os.path.join(ROOT, "conformance", "fixtures", "image", "landscape.png"), "rb") as f:
+            png = "data:image/png;base64," + base64.b64encode(f.read()).decode()
+        page = f"""<link rel="icon" href="favicon.ico"><link rel="stylesheet" media="screen" href="screen.css">
+            <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">
+            <style>@font-face{{font-family:Own;src:url(own.woff2)}} p{{font-family:Own,Helvetica}} .unused{{background-image:url(unused.png)}}</style>
+            <p>text <a href="next.html">next</a></p><img src="{png}" width="40"><img src="{png.replace('data:', 'DATA:', 1)}" width="40">
+            <img src="{svg}"><div style="display:none"><img src="hidden.png"><svg></svg></div><svg width="0" height="0"></svg>"""
+        self.assertNotIn("error", self.convert(page))
+
+    def test_inline_drawings_are_drawn_at_their_own_size(self):
+        page = """<style>.bar{fill:#ff0000}</style><p style="color:#0000ff">a
+            <svg width="80" height="40"><rect class="bar" width="20" height="40"/><text x="30" y="20">Q1</text></svg>
+            <svg width="20" height="20"><path fill="currentColor" d="M0 0h20v20H0z"/></svg>
+            <svg width="20" height="20"><use href="#dot"/></svg> <svg width="20" height="20"></svg></p>
+            <svg style="display:none"><symbol id="dot"><title>Hidden</title><rect width="20" height="20" fill="#00ff00"/></symbol></svg>"""
+        src = os.path.join(self.tmp, "page.html")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(page)
+        sizes = []
+        draw = reportlab_paragraph._paintInlineImage
+        with patch.object(reportlab_paragraph, "_paintInlineImage",
+                          side_effect=lambda *args: (sizes.append(tuple(map(round, args[3][2:]))), draw(*args))):
+            reader = PdfReader(adapter.html_to_pdf(src, {}, self.tmp)["document"]["path"])
+        self.assertEqual(sizes, [(60, 30), (15, 15), (15, 15), (15, 15)])     # points, 3/4 of a pixel
+        content = reader.pages[0].get_contents().get_data()
+        for colour in (b"1 0 0 rg", b"0 0 1 rg", b"0 1 0 rg"):
+            self.assertIn(colour, content)
+        text = reader.pages[0].extract_text()
+        self.assertEqual(text.count("Q1"), 1)
+        self.assertNotIn("Hidden", text)
+
+    def test_web_images_that_load_are_kept(self):
+        src = os.path.join(self.tmp, "page.html")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write("<img src='https://example.com/a.png'>")
+        with open(os.path.join(ROOT, "conformance", "fixtures", "image", "landscape.png"), "rb") as f:
+            image = f.read()
+        with patch.object(adapter.files.NetworkFileUri, "get_data", return_value=image):
+            out = adapter.html_to_pdf(src, {}, self.tmp)["document"]["path"]
+        with open(out, "rb") as f:
+            self.assertIn(b"/Subtype /Image", f.read())
+        self.assertIs(adapter.context.getFile, adapter.files.getFile)
 
     def test_names_an_unknown_encoding(self):
         error = self.call({"method": "invoke", "params": {
