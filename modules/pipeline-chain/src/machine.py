@@ -69,9 +69,9 @@ class Pipeline:
         trails, types, planned = [{"input": ref} for ref in refs], {"input": in_type}, []
         for index, step in enumerate(steps):
             hits = []
-            for trail in trails:
+            for source, trail in zip(files, trails):
                 inputs = _gather(step, trail)
-                hit = self.executor.lookup(step, inputs) if inputs else None
+                hit = self.executor.lookup(_for_source(step, source), inputs) if inputs else None
                 hits.append(hit)
                 trail[index] = hit
             record = _public(step, types.get(_origin(step["wires"][step["in_port"]]), step["in_type"]))
@@ -90,7 +90,7 @@ class Pipeline:
                 made, trail = {"input": ref}, []
                 for index, step in enumerate(steps):
                     inputs = _gather(step, made)
-                    done = self.executor.execute(step, inputs)
+                    done = self.executor.execute(_for_source(step, source), inputs)
                     made[index] = done["outputs"]
                     record = _public(step, inputs[step["in_port"]]["type"])
                     record.update(index=index + 1, cached=done["cached"], seconds=done["seconds"],
@@ -245,6 +245,8 @@ class Pipeline:
                     continue
                 if name in ("extra_audio", "extra_images", "extra_pdfs", "extra_videos"):
                     paths = _split_paths(value, locate)
+                    if name == "extra_pdfs" and step["settings"].get("bookmarks"):
+                        step["extra_titles"] = [_title(item) for item in paths]
                 elif name.endswith("_path") or name in ("reference", "second_video"):
                     paths = [value]
                 else:
@@ -284,6 +286,19 @@ class Pipeline:
             if block_id:
                 return block_id, [block_id]
         return None, candidates
+
+
+def _title(path):
+    return os.path.splitext(os.path.basename(path))[0]
+
+
+def _for_source(step, source):
+    """Bookmarked merges depend on the original names, even when the stored bytes are identical."""
+    if step["block_id"] != "document.pdf.merge" or not step["settings"]["bookmarks"]:
+        return step
+    titles = [_title(source), *step.get("extra_titles", ())]
+    # The executor keys and sends these settings together. Keep the public settings and other batch inputs intact.
+    return {**step, "settings": {**step["settings"], "_bookmark_titles": titles}}
 
 
 def _split_paths(value, locate):

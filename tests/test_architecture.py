@@ -663,6 +663,32 @@ class Cache(unittest.TestCase):
                 s["pipeline"].plan("media.provenance.sign", [FIXTURE], {"key_path": path, "cert_path": path})
                 put.assert_called_once_with(FIXTURE, "Image")
 
+    def test_pdf_bookmarks_follow_names_per_input_and_in_cache(self):
+        pdf = os.path.join(ROOT, "conformance", "fixtures", "document", "sample.pdf")
+        calls = []
+
+        def merge(method, params):
+            calls.append(params["settings"])
+            output = shutil.copy(params["inputs"]["document"]["path"], os.path.join(params["output_dir"], "merged.pdf"))
+            return {"outputs": {"document": {"path": output, "format": "pdf"}}}
+
+        with tempfile.TemporaryDirectory() as folder:
+            a, b, c = [shutil.copy(pdf, os.path.join(folder, name)) for name in ("Café au lait.pdf", "Q1, Q2.pdf", "Final.pdf")]
+            s = system_with(state_dir=folder)
+            target, options = "document.pdf.merge", {"extra_pdfs": b}
+            plan, run = s["pipeline"].plan, s["pipeline"].run
+            with mock.patch.object(s["runtime"], "session") as session:
+                session.return_value.call.side_effect = merge
+                results = run(target, [a, c], options)
+                self.assertEqual([x["_bookmark_titles"] for x in calls], [["Café au lait", "Q1, Q2"], ["Final", "Q1, Q2"]])
+                self.assertNotIn("_bookmark_titles", results[0]["steps"][0]["settings"])
+                self.assertTrue(plan(target, [a, c], options)["steps"][0]["cached"])
+                self.assertFalse(plan(target, [b], options)["steps"][0]["cached"])
+                self.assertFalse(plan(target, [a], {"extra_pdfs": c})["steps"][0]["cached"])
+                run(target, [a], {"extra_pdfs": b, "bookmarks": False})
+                self.assertNotIn("_bookmark_titles", calls[-1])
+                self.assertTrue(plan(target, [c], {"extra_pdfs": a, "bookmarks": False})["steps"][0]["cached"])
+
     def test_pdf_signature_verification_rechecks_trust_on_every_run(self):
         pdf = os.path.join(ROOT, "conformance", "fixtures", "document", "sample.pdf")
 

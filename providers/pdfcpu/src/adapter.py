@@ -263,6 +263,25 @@ def _split_paths(value):
     return paths
 
 
+def _relabel_merged_bookmarks(path, titles):
+    """Change just the top-level titles. Keep every nested outline and destination as created by the merger."""
+    with pikepdf.open(path, allow_overwriting_input=True) as pdf:
+        item = pdf.Root.get("/Outlines", {}).get("/First")
+        reserved, counts = set(titles), {}
+        for title in titles:
+            if item is None:
+                raise ValueError("the merged document has fewer bookmarks than input files")
+            count = counts.get(title, 0) + 1
+            while count > 1 and f"{title} ({count})" in reserved:
+                count += 1
+            counts[title] = count
+            item.Title = title if count == 1 else f"{title} ({count})"
+            item = item.get("/Next")
+        if item is not None:
+            raise ValueError("the merged document has more bookmarks than input files")
+        pdf.save(deterministic_id=True)
+
+
 def pdf_merge(inp, s, out_dir):
     extras = _split_paths(str(s.get("extra_pdfs") or ""))
     sources = [inp] + extras
@@ -279,6 +298,9 @@ def pdf_merge(inp, s, out_dir):
         args.append("--divider")
     args += ["--", out] + sources
     _run(args, out_dir)
+    if s.get("bookmarks", True):
+        titles = s.get("_bookmark_titles") or [os.path.splitext(os.path.basename(p))[0] for p in sources]
+        _relabel_merged_bookmarks(out, titles)
     return _doc_out(out, out_dir, {"merged_files": len(sources)})
 
 

@@ -25,7 +25,7 @@ bindings:
   - document.pdf.compress@1
   - vector.convert.to-svg@1
 
-version: 0.2.1
+version: 0.2.2
 status: experimental
 license: Apache-2.0
 maintainers: []
