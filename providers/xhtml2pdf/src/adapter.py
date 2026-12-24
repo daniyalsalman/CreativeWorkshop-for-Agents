@@ -16,6 +16,7 @@ from PIL import Image
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfgen import textobject
 from xhtml2pdf import context, files, parser, pisa, tags, xhtml2pdf_reportlab
+from xhtml2pdf.config.resources import ResourceAccessPolicy
 from xhtml2pdf.util import getSize
 
 logging.getLogger("xhtml2pdf").setLevel(logging.ERROR)
@@ -123,6 +124,7 @@ def _svg_tag(undrawn):
                 continue
             if target is None:
                 undrawn.add(f"<use> {link}")
+                return False
                 continue
             defs = page.createElement("defs")
             defs.appendChild(target.cloneNode(True))
@@ -131,13 +133,17 @@ def _svg_tag(undrawn):
             uses += defs.getElementsByTagName("use")
         for image in svg.getElementsByTagName("image"):
             data = c.getFile(_href(image)).getData()
-            if data:
+            if not data:
+                image.parentNode.removeChild(image)
+            else:
                 png = io.BytesIO()
                 with Image.open(io.BytesIO(data)) as im:
                     im.convert("RGBA").save(png, "PNG")
                 image.setAttribute("xlink:href", "data:image/png;base64," + base64.b64encode(png.getvalue()).decode())
                 if image.hasAttribute("href"):
                     image.removeAttribute("href")
+
+        return True
 
     class InlineSvg(tags.pisaTag):
         def start(self, c):
@@ -156,9 +162,22 @@ def _svg_tag(undrawn):
                 undrawn.add("<foreignObject>")
                 return
             try:
-                complete(svg, c)
+                if not complete(svg, c):
+                    return
                 color = c.frag.textColor.hexval().replace("0x", "#") if c.frag.textColor else "#000000"
-                data = re.sub("currentcolor", color, svg.toxml(), flags=re.IGNORECASE).encode("utf-8")
+                # Replace paint values only. Labels and IDs may literally contain "currentColor".
+                paint = re.compile(r"((?:^|[;{])\s*(?:fill|stroke|stop-color|color)\s*:)\s*currentcolor\b", re.I)
+                for node in [svg, *svg.getElementsByTagName("*")]:
+                    for attr in ("fill", "stroke", "color", "stop-color"):
+                        if node.getAttribute(attr).strip().lower() == "currentcolor":
+                            node.setAttribute(attr, color)
+                    if node.hasAttribute("style"):
+                        node.setAttribute("style", paint.sub(r"\g<1>" + color, node.getAttribute("style")))
+                    if node.tagName == "style":
+                        for child in node.childNodes:
+                            if child.nodeType == child.TEXT_NODE:
+                                child.data = paint.sub(r"\g<1>" + color, child.data)
+                data = svg.toxml().encode("utf-8")
                 drawing = xhtml2pdf_reportlab.svg2rlg(io.BytesIO(data), resolve_entities=False)
                 if drawing is None:
                     raise ValueError("unreadable drawing")
@@ -218,7 +237,8 @@ def html_to_pdf(inp, s, out_dir):
                 context.getFile = _checked_files(unloaded)
                 parser.pisaTagSVG = _svg_tag(undrawn)
                 parser.pisaTagOBJECT = parser.pisaTagEMBED = _undrawn_tag(undrawn)
-                status = pisa.CreatePDF(html_text, dest=dst, encoding=enc)
+                policy = ResourceAccessPolicy(allow_remote=False, base_dir=None)
+                status = pisa.CreatePDF(html_text, dest=dst, encoding=enc, resource_policy=policy)
             finally:
                 xhtml2pdf_reportlab.MarkedCanvas = original
                 context.getFile = files.getFile

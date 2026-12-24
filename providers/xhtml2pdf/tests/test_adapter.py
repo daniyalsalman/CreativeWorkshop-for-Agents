@@ -160,16 +160,22 @@ class Xhtml2PdfTests(unittest.TestCase):
         self.assertEqual(text.count("Q1"), 1)
         self.assertNotIn("Hidden", text)
 
-    def test_web_images_that_load_are_kept(self):
+    def test_colour_keywords_in_visible_text_are_preserved(self):
         src = os.path.join(self.tmp, "page.html")
         with open(src, "w", encoding="utf-8") as f:
-            f.write("<img src='https://example.com/a.png'>")
-        with open(os.path.join(ROOT, "conformance", "fixtures", "image", "landscape.png"), "rb") as f:
-            image = f.read()
-        with patch.object(adapter.files.NetworkFileUri, "get_data", return_value=image):
-            out = adapter.html_to_pdf(src, {}, self.tmp)["document"]["path"]
-        with open(out, "rb") as f:
-            self.assertIn(b"/Subtype /Image", f.read())
+            f.write('<svg width="300" height="40"><text x="5" y="24" fill="currentColor">currentColor Test</text></svg>')
+        reader = PdfReader(adapter.html_to_pdf(src, {}, self.tmp)["document"]["path"])
+        self.assertIn("currentColor Test", reader.pages[0].extract_text())
+
+    def test_remote_images_are_not_fetched(self):
+        src = os.path.join(self.tmp, "page.html")
+        for tag in ('<img src="https://example.com/a.png">',
+                    '<svg width="20" height="20"><image href="https://example.com/a.png"/></svg>'):
+            with open(src, "w", encoding="utf-8") as f:
+                f.write(tag)
+            with patch("socket.getaddrinfo") as resolve, self.assertRaisesRegex(adapter.MissingResource, "example.com"):
+                adapter.html_to_pdf(src, {}, self.tmp)
+            resolve.assert_not_called()
         self.assertIs(adapter.context.getFile, adapter.files.getFile)
 
     def test_names_an_unknown_encoding(self):
