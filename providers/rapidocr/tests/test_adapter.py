@@ -115,6 +115,17 @@ class TestRapidOcrAdapter(unittest.TestCase):
         self.assertEqual(lines, 1)
         self.assertIn("INVOICE", result[0].get_text())
 
+    def test_wrong_digit_in_hidden_text_does_not_hide_the_visible_number(self):
+        doc = self._page([], [(40, 60, "INVOICE 4821")])
+        doc[0].insert_text((40, 60), "INVOICE 4820", fontsize=20, render_mode=3)
+        result, lines = self._searchable(doc)
+        self.assertEqual(lines, 1)
+        self.assertIn("4821", result[0].get_text())
+        self.assertEqual(result[0].get_text().count("INVOICE"), 1)
+        again, lines = self._searchable(result)
+        self.assertEqual(lines, 0)
+        self.assertEqual(again[0].get_text(), result[0].get_text())
+
     def test_boxes_of_a_tagged_photo_fit_the_upright_picture(self):
         results = []
         for orientation, stored in ((1, None), (6, Image.Transpose.ROTATE_90), (3, Image.Transpose.ROTATE_180)):

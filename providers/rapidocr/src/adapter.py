@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+from collections import Counter
 from difflib import SequenceMatcher
 
 import fitz
@@ -70,11 +71,20 @@ def _new_text(text, box, words):
     held = max(({i for block in SequenceMatcher(None, line, "".join(order), autojunk=False).get_matching_blocks()
                  for i in range(block.a, block.a + block.size)}
                 for order in ([w for _, w in on_line], [w for _, w in reversed(on_line)])), key=len)
+    available = Counter(word for _, word in on_line)
     parts, joined, at, seen = [], False, 0, 0
     for token in text.split(" "):
-        size = len(_plain(token))
-        # Recognition misreads some letters, so most of a word is enough.
-        if len(held & set(range(seen, seen + size))) >= 0.6 * size and on_line:
+        word = _plain(token)
+        size = len(word)
+        # A single wrong digit changes an amount or identifier. Match each occurrence exactly.
+        if any(c.isdigit() for c in word):
+            present = available[word] > 0
+            if present:
+                available[word] -= 1
+        else:
+            # Recognition misreads some letters, so most of a word is enough.
+            present = on_line and len(held & set(range(seen, seen + size))) >= 0.6 * size
+        if present:
             joined = False
         elif joined:
             parts[-1] = (f"{parts[-1][0]} {token}", parts[-1][1])
