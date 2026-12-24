@@ -1,0 +1,9 @@
+capability: audio.transcribe.detect-language
+version: 1.0.0
+summary: Detect which language is spoken in a recording, with how sure the answer is (99 languages).
+inputs:
+  audio: { type: Audio, primary: true }
+outputs:
+  language: { type: Data, primary: true }
+settings: {}
+deterministic: true

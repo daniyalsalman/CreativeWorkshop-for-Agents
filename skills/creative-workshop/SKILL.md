@@ -65,6 +65,8 @@ Never guess capability names or flags. Always discover, inspect, plan, and run:
 | One clip to a full post kit: captioned vertical reel, square cut, SRT, cover, platform check | `video.social.post-kit` (give `-o` a folder) |
 | One recording to a full post kit: clean episode, captioned waveform videos, SRT, platform check | `audio.social.post-kit` (give `-o` a folder) |
 | Speech to timed captions, 99 languages | `audio.transcribe.subtitles` |
+| Speech to text: a plain transcript, or JSON with word times and confidence | `audio.transcribe.speech` (`--format txt` for plain text) |
+| Which language is spoken in a recording | `audio.transcribe.detect-language` |
 | Captions where each word lights up | `video.subtitle.burn-in --subtitle words.vtt --style highlight --font-size 0` |
 | Will Reels, Shorts and TikTok accept this video? | `video.analyze.social-ready` |
 | Vertical 9:16 crop that follows people's faces | `video.transform.reframe-smart` |

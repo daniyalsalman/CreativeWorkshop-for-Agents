@@ -2,15 +2,24 @@
 
 Whisper hears the words, the bundled voice detector hears the pauses; this file lines the two up,
 groups words into readable captions and writes WebVTT, whose inline <timestamps> carry word times.
+The same words also become a transcript: sentences as JSON with times and confidence, or plain text.
 """
 import json
 import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from languages import LANGUAGES  # noqa: E402
+
 PROVIDER, VERSION = "faster-whisper", "1.2.1"
 RATE = 16000           # what the model listens at
 PAUSE = 0.6            # seconds of silence that always start a new caption
 SENTENCE_END = ".?!…。？！۔؟।"
+CLOSING = "\"'”’»)]」』"     # may follow the stop that ends a sentence
+SHORT_FORMS = {"mr", "mrs", "ms", "dr", "prof", "st", "sr", "sra", "vs"}   # their dot ends no sentence
+LONG_PAUSE = 2.0       # seconds of silence that end a sentence even without a stop, and start a paragraph
+LONGEST = 30.0         # seconds after which speech without any stop is cut at a word
+SAMPLES = 5            # half-minute parts heard to name the language of a long recording
 _MODEL = None
 
 
@@ -32,27 +41,80 @@ def _model():
     return _MODEL
 
 
-def listen(path, language):
-    """[(text, start, end)] for every word, and the language. The same sound always gives the same words."""
+def decode(path):
+    """The recording as the model hears it: one channel, 16,000 samples a second."""
+    import av
     from faster_whisper.audio import decode_audio
-    from faster_whisper.tokenizer import _LANGUAGE_CODES
+    try:
+        with av.open(path, metadata_errors="ignore") as container:
+            if not container.streams.audio:
+                raise ProviderError("input.no-sound", "this file has no sound in it", "use a recording that has sound")
+        sound = decode_audio(path, sampling_rate=RATE)
+    except av.error.FFmpegError as exc:
+        raise ProviderError("input.unreadable", f"this file cannot be read as a recording ({exc.strerror})",
+                            "check that it plays, or convert it with audio.format.convert") from exc
+    if not len(sound):      # damaged files can open and then hold nothing; that must not pass for silence
+        raise ProviderError("input.unreadable", "no sound could be read from this file",
+                            "check that it plays, or convert it with audio.format.convert")
+    return sound
+
+
+def find_speech(sound):
+    """[(start, end)] in seconds, for every stretch where somebody speaks."""
     from faster_whisper.vad import VadOptions, get_speech_timestamps
-    language = language.strip().lower()
-    if language != "auto" and language not in _LANGUAGE_CODES:
+    return [(s["start"] / RATE, s["end"] / RATE) for s in get_speech_timestamps(sound, VadOptions(
+        min_silence_duration_ms=100, speech_pad_ms=30, min_speech_duration_ms=50))]
+
+
+def known_language(language):
+    language = str(language).strip().lower()
+    if language != "auto" and language not in LANGUAGES:
         raise ProviderError("setting.invalid", f"{language!r} is not a language code",
                             "use a code such as en, ur, es or hi, or auto")
+    return language
+
+
+def languages(sound, speech):
+    """[(code, confidence)], best first. Whisper names a language from half a minute, so a greeting in another
+    language would decide for the whole recording. Hear parts spread over all the speech and average them."""
+    import numpy as np
+    spoken = np.concatenate([sound[int(start * RATE):int(end * RATE)] for start, end in speech])
+    part = 30 * RATE
+    starts = list(range(0, len(spoken), part))
+    if len(starts) > SAMPLES:
+        starts = [round(i * (len(spoken) - part) / (SAMPLES - 1)) for i in range(SAMPLES)]
+    scores, heard = {}, 0
+    for start in starts:
+        piece = spoken[start:start + part]
+        for code, confidence in _model().detect_language(piece)[2]:
+            scores[code] = scores.get(code, 0) + confidence * len(piece)
+        heard += len(piece)
+    ranked = sorted(((code, round(score / heard, 3)) for code, score in scores.items()), key=lambda c: (-c[1], c[0]))
+    return ranked[:1] + [c for c in ranked[1:5] if c[1] >= 0.01]
+
+
+def recognise(sound, speech, language):
+    """[(text, start, end, confidence)] for every word, and the language.
+    The same sound always gives the same words."""
     # temperature 0 is what keeps it repeatable; the voice filter keeps it from inventing words in silence
-    sound = decode_audio(path, sampling_rate=RATE)
-    speech = [(s["start"] / RATE, s["end"] / RATE) for s in get_speech_timestamps(sound, VadOptions(
-        min_silence_duration_ms=100, speech_pad_ms=30, min_speech_duration_ms=50))]
-    if not speech:
-        return [], None
     segments, info = _model().transcribe(
         sound, language=None if language == "auto" else language, word_timestamps=True, vad_filter=True,
         temperature=0.0, beam_size=5, condition_on_previous_text=False,
         hotwords="., ?!")      # a nudge that works in any language: write with punctuation
-    words = [(w.word, float(w.start), float(w.end)) for s in segments for w in (s.words or []) if w.word.strip()]
+    words = [(w.word, float(w.start), float(w.end), float(w.probability))
+             for s in segments for w in (s.words or []) if w.word.strip()]
     return snap(words, speech), info.language
+
+
+def listen(path, language):
+    """[(text, start, end)] for every word, and the language."""
+    language = known_language(language)
+    sound = decode(path)
+    speech = find_speech(sound)
+    if not speech:
+        return [], None
+    words, language = recognise(sound, speech, language)
+    return [word[:3] for word in words], language
 
 
 def snap(words, speech):
@@ -134,7 +196,110 @@ def transcribe_subtitles(path, s, out_dir):
         "format": "vtt", "language": language, "captions": len(captions), "words": len(words)}}}
 
 
-HANDLERS = {"audio.transcribe.subtitles": ("audio", transcribe_subtitles)}
+def _ends_sentence(word, following):
+    text = word.strip().rstrip(CLOSING)
+    if not text or text[-1] not in SENTENCE_END:
+        return False
+    if text[-1] != ".":
+        return True
+    name = text[:-1].lstrip("\"'“‘«([").lower()
+    initial = len(name) == 1 and name.isalpha() and name != "i"
+    return not (name in SHORT_FORMS or initial or following.strip()[:1].islower())     # "9.30 a.m. today"
+
+
+def sentences(words):
+    """Words grouped into sentences. A breath does not end one; a stop, a long pause or half a minute does."""
+    out = []
+    for word in words:
+        last = out[-1][-1] if out else None
+        if (last is None or _ends_sentence(last[0], word[0]) or word[1] - last[2] > LONG_PAUSE
+                or word[2] - out[-1][0][1] > LONGEST):
+            out.append([])
+        out[-1].append(word)
+    return out
+
+
+def _said(words):
+    return "".join(w[0] for w in words).strip()
+
+
+def join(parts):
+    """All sentences as text, with an empty line where the speaker paused for long."""
+    text = ""
+    for before, part in zip([None] + parts, parts):
+        if before and part[0][1] - before[-1][2] > LONG_PAUSE:
+            text += "\n\n"
+        elif part[0][0][0].isspace():      # Chinese and Japanese put no space here
+            text += " "
+        text += _said(part)
+    return text.strip()
+
+
+def _in_order(words):
+    """No word starts before the one before it ends."""
+    out, now = [], 0.0
+    for text, start, end, confidence in words:
+        start = max(start, now)
+        now = max(start, end)
+        out.append((text, start, now, confidence))
+    return out
+
+
+def _write_json(out_dir, name, data):
+    out = os.path.join(out_dir, name)
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    return out
+
+
+def transcribe_speech(path, s, out_dir):
+    language, confidence = known_language(s.get("language", "auto")), None
+    sound = decode(path)
+    speech, words = find_speech(sound), []
+    if speech:
+        if language == "auto":
+            language, confidence = languages(sound, speech)[0]
+        words = _in_order(recognise(sound, speech, language)[0])
+    if not words:
+        language = confidence = None
+    parts = sentences(words)
+    text = join(parts)
+    props = {"language": language, "segments": len(parts), "words": len(words)}
+    if s.get("format", "json") == "txt":
+        out = os.path.join(out_dir, "transcript.txt")
+        with open(out, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text + "\n" if text else "")
+        return {"transcript": {"path": out, "format": "txt", "props": {"format": "txt", **props}}}
+    out = _write_json(out_dir, "transcript.json", {
+        "language": language, "language_name": LANGUAGES.get(language), "language_confidence": confidence,
+        "duration": round(len(sound) / RATE, 3), "text": text,
+        "segments": [{
+            "start": round(part[0][1], 3), "end": round(part[-1][2], 3), "text": _said(part),
+            "confidence": round(sum(w[3] for w in part) / len(part), 3),
+            "words": [{"text": w[0].strip(), "start": round(w[1], 3), "end": round(w[2], 3),
+                       "confidence": round(w[3], 3)} for w in part]} for part in parts]})
+    return {"transcript": {"path": out, "format": "json", "props": {"format": "json", **props}}}
+
+
+def detect_language(path, _settings, out_dir):
+    sound = decode(path)
+    speech = find_speech(sound)
+    found = languages(sound, speech) if speech else []
+    language, confidence = found[0] if found else (None, None)
+    out = _write_json(out_dir, "language.json", {
+        "language": language, "language_name": LANGUAGES.get(language), "language_confidence": confidence,
+        "speech": round(sum(end - start for start, end in speech), 3),
+        "candidates": [{"language": code, "language_name": LANGUAGES.get(code), "confidence": score}
+                       for code, score in found]})
+    return {"language": {"path": out, "format": "json", "props": {"format": "json", "language": language}}}
+
+
+HANDLERS = {
+    "audio.transcribe.subtitles": ("audio", transcribe_subtitles),
+    "audio.transcribe.speech": ("audio", transcribe_speech),
+    "audio.transcribe.detect-language": ("audio", detect_language),
+}
 
 
 def invoke(params):
