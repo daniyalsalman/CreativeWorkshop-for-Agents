@@ -93,13 +93,14 @@ class Transcript(unittest.TestCase):
             f.write(whole[:len(whole) // 2])
 
         speech, detect = "audio.transcribe.speech", "audio.transcribe.detect-language"
+        plain = "audio.transcribe.text"
         calls = {
-            "json": (speech, SPEECH, {"language": "auto", "format": "json"}),
-            "text": (speech, SPEECH, {"language": "auto", "format": "txt"}),
-            "long": (speech, file("long.wav"), {"language": "en", "format": "json"}),
+            "json": (speech, SPEECH, {"language": "auto"}),
+            "text": (plain, SPEECH, {"language": "auto"}),
+            "long": (speech, file("long.wav"), {"language": "en"}),
             "cut off": (speech, file("cut-off.flac"), {"language": "EN"}),
             "tone": (speech, TONE, {}),
-            "tone text": (speech, TONE, {"format": "txt"}),
+            "tone text": (plain, TONE, {}),
             "empty": (speech, file("empty.wav"), {}),
             "blip": (speech, file("blip.wav"), {}),
             "broken": (speech, file("broken.flac"), {}),
@@ -250,6 +251,14 @@ class Sentences(unittest.TestCase):
     def texts(self, words):
         return ["".join(w[0] for w in s).strip() for s in adapter.sentences(words)]
 
+    def test_overlapping_words_keep_positive_times_inside_the_recording(self):
+        words = [("one", 0, 0.6, 0.9), (" two", 0.4, 0.5, 0.8), (" three", 0.7, 0.7, 0.9)]
+        ordered = adapter._in_order(words, 0.7)
+        self.assertEqual([w[0] for w in ordered], [w[0] for w in words])
+        self.assertTrue(all(0 <= w[1] < w[2] <= 0.7 for w in ordered), ordered)
+        self.assertTrue(all(a[2] <= b[1] for a, b in zip(ordered, ordered[1:])), ordered)
+        self.assertEqual(ordered[1][1:3], (0.4, 0.5))
+
     def test_one_segment_a_sentence(self):
         self.assertEqual(self.texts(self.words("It works. Does it? Yes!")), ["It works.", "Does it?", "Yes!"])
 
@@ -315,6 +324,11 @@ class Languages(unittest.TestCase):
 
     def find(self, sound):
         return adapter.languages(sound, [(0, len(sound) / 16000)])
+
+    def test_close_language_scores_are_ranked_before_rounding(self):
+        # Both scores display as 0.500. The slightly longer part is Urdu.
+        found = self.find(self.sound((0.1, 0.499625), (0.5, 0.500375)))
+        self.assertEqual(found, [("ur", 0.5), ("en", 0.5)])
 
     def test_an_english_introduction_does_not_decide_for_an_urdu_recording(self):
         found = self.find(self.sound((0.1, 30), (0.5, 600)))

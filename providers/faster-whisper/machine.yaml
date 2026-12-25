@@ -45,6 +45,7 @@ fusable: false
 bindings:
   - audio.transcribe.subtitles@1
   - audio.transcribe.speech@1
+  - audio.transcribe.text@1
   - audio.transcribe.detect-language@1
 
 version: 0.2.0

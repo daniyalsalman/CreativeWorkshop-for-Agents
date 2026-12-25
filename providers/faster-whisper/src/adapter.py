@@ -89,8 +89,9 @@ def languages(sound, speech):
         for code, confidence in _model().detect_language(piece)[2]:
             scores[code] = scores.get(code, 0) + confidence * len(piece)
         heard += len(piece)
-    ranked = sorted(((code, round(score / heard, 3)) for code, score in scores.items()), key=lambda c: (-c[1], c[0]))
-    return ranked[:1] + [c for c in ranked[1:5] if c[1] >= 0.01]
+    ranked = sorted(scores, key=lambda code: (-scores[code], code))
+    return [(code, round(scores[code] / heard, 3)) for code in ranked[:5]
+            if code == ranked[0] or scores[code] / heard >= 0.01]
 
 
 def recognise(sound, speech, language):
@@ -227,21 +228,26 @@ def join(parts):
     """All sentences as text, with an empty line where the speaker paused for long."""
     text = ""
     for before, part in zip([None] + parts, parts):
-        if before and part[0][1] - before[-1][2] > LONG_PAUSE:
+        first_word, start, _, _ = part[0]
+        if before and start - before[-1][2] > LONG_PAUSE:
             text += "\n\n"
-        elif part[0][0][0].isspace():      # Chinese and Japanese put no space here
+        elif first_word[0].isspace():      # Chinese and Japanese put no space here
             text += " "
         text += _said(part)
     return text.strip()
 
 
-def _in_order(words):
-    """No word starts before the one before it ends."""
-    out, now = [], 0.0
-    for text, start, end, confidence in words:
-        start = max(start, now)
-        now = max(start, end)
-        out.append((text, start, now, confidence))
+def _in_order(words, duration):
+    """Trim overlaps at the next word and reserve a millisecond per word at JSON precision."""
+    out, now = [], 0
+    finish = round(duration * 1000)
+    for i, (text, start, end, confidence) in enumerate(words):
+        latest = finish - (len(words) - i - 1)
+        if i + 1 < len(words):
+            end = min(end, words[i + 1][1])
+        start_ms = max(now, min(round(start * 1000), latest - 1))
+        now = max(start_ms + 1, min(round(end * 1000), latest))
+        out.append((text, start_ms / 1000, now / 1000, confidence))
     return out
 
 
@@ -253,20 +259,20 @@ def _write_json(out_dir, name, data):
     return out
 
 
-def transcribe_speech(path, s, out_dir):
+def transcribe_speech(path, s, out_dir, *, plain=False):
     language, confidence = known_language(s.get("language", "auto")), None
     sound = decode(path)
     speech, words = find_speech(sound), []
     if speech:
         if language == "auto":
             language, confidence = languages(sound, speech)[0]
-        words = _in_order(recognise(sound, speech, language)[0])
+        words = _in_order(recognise(sound, speech, language)[0], len(sound) / RATE)
     if not words:
         language = confidence = None
     parts = sentences(words)
     text = join(parts)
     props = {"language": language, "segments": len(parts), "words": len(words)}
-    if s.get("format", "json") == "txt":
+    if plain:
         out = os.path.join(out_dir, "transcript.txt")
         with open(out, "w", encoding="utf-8", newline="\n") as f:
             f.write(text + "\n" if text else "")
@@ -280,6 +286,10 @@ def transcribe_speech(path, s, out_dir):
             "words": [{"text": w[0].strip(), "start": round(w[1], 3), "end": round(w[2], 3),
                        "confidence": round(w[3], 3)} for w in part]} for part in parts]})
     return {"transcript": {"path": out, "format": "json", "props": {"format": "json", **props}}}
+
+
+def transcribe_text(path, settings, out_dir):
+    return transcribe_speech(path, settings, out_dir, plain=True)
 
 
 def detect_language(path, _settings, out_dir):
@@ -298,6 +308,7 @@ def detect_language(path, _settings, out_dir):
 HANDLERS = {
     "audio.transcribe.subtitles": ("audio", transcribe_subtitles),
     "audio.transcribe.speech": ("audio", transcribe_speech),
+    "audio.transcribe.text": ("audio", transcribe_text),
     "audio.transcribe.detect-language": ("audio", detect_language),
 }
 

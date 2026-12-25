@@ -30,6 +30,7 @@ FIRST = {
     "remove noise from audio": "audio.restore.denoise",
     "transcribe audio": ("audio.transcribe.speech", "audio.transcribe.subtitles"),
     "speech to text": "audio.transcribe.speech",
+    "plain text transcript": "audio.transcribe.text",
     "what language is spoken": "audio.transcribe.detect-language",
     "write subtitles from speech": "audio.transcribe.subtitles",
     "pdf to word": "document.convert.pdf-to-docx",

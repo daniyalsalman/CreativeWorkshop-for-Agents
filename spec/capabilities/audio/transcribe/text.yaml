@@ -1,0 +1,10 @@
+capability: audio.transcribe.text
+version: 1.0.0
+summary: Write a plain text transcript of a recording, with paragraphs at long pauses (100 languages).
+inputs:
+  audio: { type: Audio, primary: true }
+outputs:
+  transcript: { type: Text, primary: true }
+settings:
+  language: { type: string, default: auto, description: "spoken language as a code such as en, ur or es; auto detects it" }
+deterministic: true
