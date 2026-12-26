@@ -648,6 +648,18 @@ class Adapter(unittest.TestCase):
                 self.assertEqual(result.getpixel((1, 0)), image.convert("RGBA").getpixel((1, 0)))
                 self.assertTrue(out["props"]["has_alpha"])
 
+    def test_geometry_edits_reject_multiple_frames_before_writing(self):
+        frames = [Image.new("RGB", (8, 8), c) for c in ("red", "blue")]
+        for ext in ("png", "tiff", "gif", "webp"):
+            path = os.path.join(self.dir, f"multi.{ext}")
+            frames[0].save(path, save_all=True, append_images=frames[1:], duration=100)
+            for operation, settings in (("resize", {"width": 4}), ("auto-orient", {})):
+                with self.subTest(ext=ext, operation=operation):
+                    result = self.invoke("image.geometry." + operation, settings, path)
+                    self.assertNotIn("result", result)
+                    self.assertIn("single-frame", result["error"]["data"]["message"])
+                    self.assertFalse(os.path.exists(os.path.join(self.dir, "image.png")))
+
     def test_format_conversion_rejects_multipage_tiff_before_writing(self):
         path = os.path.join(self.dir, "pages.tiff")
         pages = [Image.new("RGB", (8, 8), color) for color in ("red", "green", "blue")]
