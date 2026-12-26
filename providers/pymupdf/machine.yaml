@@ -1,7 +1,7 @@
 machine: pymupdf
 kind: provider
 implements: provider-protocol@1
-summary: Permanent PDF redaction, PDF compression, PDF-to-SVG export, and Illustrator layers to a layered PSD via PyMuPDF in an isolated process boundary.
+summary: PDF comparison, permanent redaction, compression, PDF-to-SVG export, and Illustrator layers to a layered PSD via PyMuPDF in an isolated process boundary.
 
 upstream:
   repo: https://github.com/pymupdf/PyMuPDF
@@ -24,9 +24,10 @@ bindings:
   - document.pdf.redact@1
   - document.pdf.fill-form@1
   - document.pdf.compress@1
+  - document.pdf.compare@1
   - vector.convert.to-svg@1
 
-version: 0.3.0
+version: 0.4.0
 status: experimental
 license: Apache-2.0
 maintainers: []
