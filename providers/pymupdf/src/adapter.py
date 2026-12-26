@@ -1062,7 +1062,7 @@ def pdf_compare(inp, s, out_dir, revised):
         props = {"format": "pdf", "pages": len(report), "compared_pages": count, "changed_pages": changed,
                  "added_pages": max(0, len(updated) - len(original)),
                  "removed_pages": max(0, len(original) - len(updated))}
-        report.save(out, deflate=True, garbage=3)
+        report.save(out, deflate=True, garbage=3, no_new_id=True)
     props["bytes"] = os.path.getsize(out)
     return {"document": {"path": out, "format": "pdf", "props": props}}
 

@@ -614,19 +614,30 @@ class CompareTests(AdapterTestCase):
             doc.save(path)
         return path
 
-    def compare(self, original, revised, **settings):
+    def comparison_request(self, original, revised, **settings):
         inputs = {"document": {"path": original}}
         if revised:
             inputs["revised"] = {"path": revised}
-        return self.call({"method": "invoke", "params": {
+        return {"method": "invoke", "params": {
             "capability": "document.pdf.compare@1", "settings": settings, "inputs": inputs,
             "output_dir": tempfile.mkdtemp(dir=self.tmp),
-        }})[0]
+        }}
+
+    def compare(self, original, revised, **settings):
+        return self.call(self.comparison_request(original, revised, **settings))[0]
 
     def report(self, *args, **settings):
         result = self.compare(*args, **settings)["result"]["outputs"]["document"]
         self.assertEqual(result["props"]["bytes"], os.path.getsize(result["path"]))
         return fitz.open(result["path"]), result["props"]
+
+    def test_same_comparison_produces_identical_pdf_bytes(self):
+        original = self.pdf("old.pdf", [[]])
+        revised = self.pdf("new.pdf", [[(20, (0, 0, 0))]])
+        replies = self.call(*(self.comparison_request(original, revised) for _ in range(2)))
+        first, second = (reply["result"]["outputs"]["document"]["path"] for reply in replies)
+        with open(first, "rb") as a, open(second, "rb") as b:
+            self.assertEqual(a.read(), b.read())
 
     def test_highlights_both_directions_and_colour_only_changes(self):
         black = (0, 0, 0)
