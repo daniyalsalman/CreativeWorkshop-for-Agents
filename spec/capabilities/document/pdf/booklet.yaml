@@ -1,0 +1,25 @@
+capability: document.pdf.booklet
+version: 1.0.0
+summary: Arrange a PDF as a foldable booklet with two pages per side for duplex printing.
+inputs:
+  document: { type: Document, primary: true }
+outputs:
+  document: { type: Document, primary: true }
+settings:
+  paper:
+    type: string
+    enum: [a3, a4, a5, us-letter, us-legal]
+    default: a4
+    description: Size of the whole sheet before folding, printed landscape.
+  margin_mm:
+    type: number
+    minimum: 0
+    maximum: 50
+    default: 5
+    description: Space in millimetres around each page, including along the fold.
+  binding:
+    type: string
+    enum: [left, right]
+    default: left
+    description: Spine edge when looking at the front cover.
+deterministic: true
