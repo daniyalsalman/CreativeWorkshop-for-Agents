@@ -1,0 +1,10 @@
+capability: audio.restore.enhance-speech
+version: 1.0.0
+summary: Remove background noise from a voice recording with AI. Traffic, fans, wind and hiss go, the voice stays.
+inputs:
+  audio: { type: Audio, primary: true }
+outputs:
+  audio: { type: Audio, primary: true }
+settings:
+  reduction_db: { type: number, minimum: 3, maximum: 100, default: 100, description: "how much quieter the noise may get in dB. 100 takes out all it can, and whispers, singing or squeaky voices may go with it; about 12 keeps those, and some of the room" }
+deterministic: true

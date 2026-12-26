@@ -34,6 +34,8 @@ FIRST = {
     "show media info": "media.probe.info",
     "trim video": "video.timeline.trim",
     "remove noise from audio": "audio.restore.denoise",
+    "clean up a voice recording": ("audio.restore.enhance-speech", "audio.podcast.clean-and-loud"),
+    "remove background noise from speech": "audio.restore.enhance-speech",
     "transcribe audio": ("audio.transcribe.speech", "audio.transcribe.subtitles"),
     "speech to text": "audio.transcribe.speech",
     "plain text transcript": "audio.transcribe.text",

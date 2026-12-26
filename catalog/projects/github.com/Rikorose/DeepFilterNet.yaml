@@ -17,8 +17,9 @@ activity:
   last_push: '2026-11-06'
   latest_release: v0.5.6 (2023-08-31)
   archived: false
-status: triaged
+status: integrated
 selected_for:
 - audio.restore.enhance-speech
 notes: 'audio: Reference open speech-enhancement model; real-time on CPU, simple CLI, permissive.'
-risks: Last release 2023 (commits continue); speech only, not for music.
+risks: Last release 2023 (commits continue); speech only, not for music. The program silences very quiet
+  sound, so the adapter levels it first.
