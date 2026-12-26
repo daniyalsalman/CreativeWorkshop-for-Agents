@@ -589,11 +589,14 @@ class PyMuPdfTests(unittest.TestCase):
         with fitz.open(res["result"]["outputs"]["document"]["path"]) as doc:
             self.assertEqual([link["uri"] for link in doc[0].get_links()], ["https://example.com"])
 
-    def booklet(self, source, **settings):
-        return self.call({"method": "invoke", "params": {
+    def booklet_request(self, source, out_dir, **settings):
+        return {"method": "invoke", "params": {
             "capability": "document.pdf.booklet@1", "settings": settings,
-            "inputs": {"document": {"path": source}}, "output_dir": self.tmp,
-        }})[0]
+            "inputs": {"document": {"path": source}}, "output_dir": out_dir,
+        }}
+
+    def booklet(self, source, **settings):
+        return self.call(self.booklet_request(source, self.tmp, **settings))[0]
 
     def numbered_pdf(self, count, blank=None):
         path = os.path.join(self.tmp, "pages.pdf")
@@ -617,6 +620,28 @@ class PyMuPdfTests(unittest.TestCase):
                 self.assertEqual(page.rotation, 0)
                 halves = (fitz.Rect(x, 0, x + 421, 595) for x in (0, 421))
                 self.assertEqual(tuple(page.get_text(clip=r).strip() for r in halves), pair)
+
+    def test_booklet_produces_identical_pdf_bytes(self):
+        source = self.numbered_pdf(4)
+        replies = self.call(*(self.booklet_request(source, tempfile.mkdtemp(dir=self.tmp)) for _ in range(2)))
+        first, second = (reply["result"]["outputs"]["document"]["path"] for reply in replies)
+        with open(first, "rb") as a, open(second, "rb") as b:
+            self.assertEqual(a.read(), b.read())
+
+    def test_booklet_refuses_layers_before_hidden_artwork_can_appear(self):
+        source = os.path.join(self.tmp, "layers.pdf")
+        with fitz.open() as doc:
+            draft = doc.add_ocg("Draft", on=False)
+            page = doc.new_page()
+            page.insert_text((50, 50), "Approved")
+            page.insert_text((50, 90), "Proof only", oc=draft)
+            doc.save(source)
+        with fitz.open(source) as doc:
+            self.assertNotIn("Proof only", doc[0].get_text())
+        reply = self.booklet(source)
+        self.assertIn("error", reply)
+        self.assertIn("layers", reply["error"]["message"])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "booklet.pdf")))
 
     def test_booklet_orders_both_sides_from_the_outer_sheet_in(self):
         source = self.numbered_pdf(8)

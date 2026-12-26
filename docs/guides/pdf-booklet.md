@@ -20,6 +20,10 @@ bin/cw run document.pdf.booklet handout.pdf --paper us-letter --binding right --
 
 On Windows, use `bin\cw.cmd` in place of `bin/cw`.
 
+Booklet creation stops if the PDF has optional layers because hidden artwork
+could appear in print. In your design app, show only the artwork you want to
+print, export a copy without layers, and use that copy for the booklet.
+
 | Setting | Default | What it changes |
 | --- | --- | --- |
 | `paper` | `a4` | Unfolded sheet size. Choose `a3`, `a4`, `a5`, `us-letter` or `us-legal`. |

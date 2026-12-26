@@ -526,6 +526,10 @@ def pdf_booklet(inp, s, out_dir):
         _require_unlocked(source)
         if not source.is_pdf or not len(source):
             raise ValueError("a booklet needs a PDF with at least one page")
+        # show_pdf_page copies the artwork without the document's layer visibility settings.
+        if source.get_ocgs():
+            raise ValueError("this PDF has layers that could reveal hidden artwork when printed. "
+                             "Export a flat PDF with only the artwork you want to print")
         _bake_for_print(source)
         blanks = -len(source) % 4
         total = len(source) + blanks
@@ -544,7 +548,7 @@ def pdf_booklet(inp, s, out_dir):
                     if rotation:
                         page.set_rotation(0)
                     side.show_pdf_page(slot, source, index, rotate=-rotation)
-        booklet.save(out, deflate=True)
+        booklet.save(out, deflate=True, no_new_id=True)
     return {"document": {"path": out, "format": "pdf",
                          "props": {"format": "pdf", "pages": total // 2, "sheets": total // 4,
                                    "blank_pages": blanks, "bytes": os.path.getsize(out)}}}
