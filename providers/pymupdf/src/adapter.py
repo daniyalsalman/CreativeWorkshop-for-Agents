@@ -483,6 +483,73 @@ def pdf_compress(inp, s, out_dir):
                                    "bytes_in": bytes_in, "bytes": os.path.getsize(out)}}}
 
 
+def _bake_for_print(doc):
+    # show_pdf_page imports page content only. Bake appearances on the in-memory
+    # source, excluding screen-only notes and fields that bake would also draw.
+    pdf = mupdf.pdf_document_from_fz_document(doc.this)
+    printable = False
+    for index in range(len(doc)):
+        page = mupdf.pdf_load_object(pdf, doc.page_xref(index))
+        annots = mupdf.pdf_dict_gets(page, "Annots")
+        for i in reversed(range(mupdf.pdf_array_len(annots))):
+            annot = mupdf.pdf_array_get(annots, i)
+            flags = mupdf.pdf_to_int(mupdf.pdf_dict_gets(annot, "F"))
+            if flags & fitz.PDF_ANNOT_IS_PRINT and not flags & fitz.PDF_ANNOT_IS_HIDDEN:
+                printable = True
+            else:
+                mupdf.pdf_array_delete(annots, i)
+    if printable:
+        doc.bake(annots=True, widgets=True)
+
+
+def pdf_booklet(inp, s, out_dir):
+    paper = s.get("paper", "a4")
+    binding = s.get("binding", "left")
+    margin_mm = s.get("margin_mm", 5)
+    if paper not in ("a3", "a4", "a5", "us-letter", "us-legal"):
+        raise ValueError("paper must be a3, a4, a5, us-letter or us-legal")
+    if binding not in ("left", "right"):
+        raise ValueError("binding must be left or right")
+    if type(margin_mm) not in (int, float) or not 0 <= margin_mm <= 50:
+        raise ValueError("margin_mm must be a number between 0 and 50")
+
+    width, height = fitz.paper_size(paper.removeprefix("us-") + "-l")
+    margin = margin_mm * 72 / 25.4
+    half = width / 2
+    slots = [fitz.Rect(x + margin, margin, x + half - margin, height - margin)
+             for x in (0, half)]
+    if binding == "right":
+        slots.reverse()
+
+    out = os.path.join(out_dir, "booklet.pdf")
+    with fitz.open(inp) as source, fitz.open() as booklet:
+        _require_unlocked(source)
+        if not source.is_pdf or not len(source):
+            raise ValueError("a booklet needs a PDF with at least one page")
+        _bake_for_print(source)
+        blanks = -len(source) % 4
+        total = len(source) + blanks
+        # Work inwards from the covers. Each sheet has a front and a back.
+        for low in range(0, total // 2, 2):
+            high = total - 1 - low
+            for pair in ((high, low), (low + 1, high - 1)):
+                side = booklet.new_page(width=width, height=height)
+                for slot, index in zip(slots, pair):
+                    if index >= len(source):
+                        continue
+                    page = source[index]
+                    # Import the unrotated crop box, then apply the clockwise
+                    # display rotation in the placement (positive is counterclockwise).
+                    rotation = page.rotation
+                    if rotation:
+                        page.set_rotation(0)
+                    side.show_pdf_page(slot, source, index, rotate=-rotation)
+        booklet.save(out, deflate=True)
+    return {"document": {"path": out, "format": "pdf",
+                         "props": {"format": "pdf", "pages": total // 2, "sheets": total // 4,
+                                   "blank_pages": blanks, "bytes": os.path.getsize(out)}}}
+
+
 def vector_to_svg(inp, s, out_dir):
     page_num = max(1, int(s.get("page", 1)))
     text_as_path = bool(s.get("text_as_path", True))
@@ -563,6 +630,7 @@ HANDLERS = {
     "image.layers.to-psd": layers_to_psd,
     "document.pdf.redact": pdf_redact,
     "document.pdf.compress": pdf_compress,
+    "document.pdf.booklet": pdf_booklet,
     "vector.convert.to-svg": vector_to_svg,
 }
 
