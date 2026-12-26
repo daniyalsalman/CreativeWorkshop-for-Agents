@@ -12,6 +12,7 @@ from urllib.parse import unquote, unquote_plus
 
 import fitz
 from fitz import mupdf
+from PIL import Image, ImageChops, ImageOps
 
 PROVIDER = "pymupdf"
 fitz.set_messages(stream=sys.stderr)    # MuPDF prints warnings about damaged files, which must not mix with the replies
@@ -974,11 +975,104 @@ def pdf_fill_form(inp, s, out_dir, data):
     return {"document": {"path": out, "format": "pdf", "props": props}}
 
 
+def _compare_image(page, dpi, size):
+    # Render the displayed crop, including rotation, annotations and form values.
+    # Align the top left corners without stretching either page.
+    pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csRGB, alpha=False, annots=True)
+    image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    if image.size == size:
+        return image
+    padded = Image.new("RGB", size, "white")
+    padded.paste(image)
+    return padded
+
+
+def _highlight(before, after, tolerance):
+    # Compare all three channels so a colour change at equal brightness still shows.
+    red, green, blue = ImageChops.difference(before, after).split()
+    delta = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    changed = delta.point(lambda value: 255 if value > tolerance else 0)
+    if not changed.getbbox():
+        return after, False
+    old, new = before.convert("L"), after.convert("L")
+    # Keep the surrounding page readable. Blue marks lighter pixels (ink removed),
+    # orange marks darker pixels (ink added), and purple marks a change of colour.
+    result = ImageOps.colorize(new, "#777777", "#ffffff")
+    result.paste("#7629a5", mask=changed)
+    for lighter, darker, colour in ((new, old, "#005dc2"), (old, new, "#c54d00")):
+        mask = ImageChops.subtract(lighter, darker).point(lambda value: 255 if value > tolerance else 0)
+        result.paste(colour, mask=ImageChops.darker(mask, changed))
+    return result, True
+
+
+def _comparison_page(report, number, before, after, dpi, tolerance, changed_only):
+    boxes = [page.rect for page in (before, after) if page is not None]
+    width, height = max(box.width for box in boxes), max(box.height for box in boxes)
+    bounds = (fitz.Rect(0, 0, width, height) * fitz.Matrix(dpi / 72, dpi / 72)).irect
+    size = (bounds.width, bounds.height)
+    if min(size) < 1 or max(size) > 16000 or size[0] * size[1] > 16000000:
+        raise ValueError(f"page {number} is too large to compare at {dpi} dpi; lower the dpi")
+    if before is None or after is None:
+        status = "Added" if before is None else "Removed"
+        image = _compare_image(after if before is None else before, dpi, size)
+        legend = "Revised page" if before is None else "Original page"
+    else:
+        old = _compare_image(before, dpi, size)
+        new = _compare_image(after, dpi, size)
+        image, changed = _highlight(old, new, tolerance)
+        resized = before.rect != after.rect
+        if not changed and not resized and changed_only:
+            return False
+        status = "Changed" if changed or resized else "Unchanged"
+        legend = "Blue: lighter   Orange: darker   Purple: colour change" if changed else "No ink changes"
+        if resized:
+            legend += f"   |   Size: {before.rect.width:g} x {before.rect.height:g} to {after.rect.width:g} x {after.rect.height:g} pt"
+    page = report.new_page(width=max(560, width), height=height + 46)
+    page.insert_text((12, 17), f"Page {number} - {status}", fontname="hebo", fontsize=12)
+    page.insert_text((12, 34), legend, fontsize=9)
+    png = io.BytesIO()
+    image.save(png, format="PNG")
+    page.insert_image(fitz.Rect(0, 46, width, height + 46), stream=png.getvalue(), keep_proportion=False)
+    return status != "Unchanged"
+
+
+def pdf_compare(inp, s, out_dir, revised):
+    pages, dpi, tolerance = s.get("pages", "all"), s.get("dpi", 144), s.get("tolerance", 0)
+    if pages not in ("all", "changed"):
+        raise ValueError("pages must be all or changed")
+    for name, value, low, high in (("dpi", dpi, 72, 300), ("tolerance", tolerance, 0, 255)):
+        if type(value) is not int or not low <= value <= high:
+            raise ValueError(f"{name} must be an integer from {low} to {high}")
+    out = os.path.join(out_dir, "comparison.pdf")
+    with fitz.open(inp) as original, fitz.open(revised) as updated, fitz.open() as report:
+        for doc in (original, updated):
+            _require_unlocked(doc)
+            if not doc.is_pdf or not len(doc):
+                raise ValueError("both inputs must be PDFs with at least one page")
+        count = max(len(original), len(updated))
+        changed = 0
+        for i in range(count):
+            before = original[i] if i < len(original) else None
+            after = updated[i] if i < len(updated) else None
+            changed += _comparison_page(report, i + 1, before, after, dpi, tolerance, pages == "changed")
+        if not len(report):
+            page = report.new_page(width=560, height=90)
+            subject = "1 page" if count == 1 else f"{count} pages"
+            page.insert_text((12, 30), f"No visual differences across {subject}.", fontsize=12)
+        props = {"format": "pdf", "pages": len(report), "compared_pages": count, "changed_pages": changed,
+                 "added_pages": max(0, len(updated) - len(original)),
+                 "removed_pages": max(0, len(original) - len(updated))}
+        report.save(out, deflate=True, garbage=3, no_new_id=True)
+    props["bytes"] = os.path.getsize(out)
+    return {"document": {"path": out, "format": "pdf", "props": props}}
+
+
 HANDLERS = {
     "image.layers.to-psd": layers_to_psd,
     "document.pdf.redact": pdf_redact,
     "document.pdf.fill-form": pdf_fill_form,
     "document.pdf.compress": pdf_compress,
+    "document.pdf.compare": pdf_compare,
     "vector.convert.to-svg": vector_to_svg,
 }
 
@@ -988,9 +1082,15 @@ def invoke(params):
     if cap not in HANDLERS:
         raise LookupError(cap)
     inputs = params["inputs"]
-    return {"outputs": HANDLERS[cap]((inputs.get("document") or next(iter(inputs.values())))["path"],
-                                     params.get("settings") or {}, params["output_dir"],
-                                     *([inputs["data"]["path"]] if "data" in inputs else []))}
+    args = [(inputs.get("document") or next(iter(inputs.values())))["path"],
+            params.get("settings") or {}, params["output_dir"]]
+    if cap == "document.pdf.fill-form":
+        args.append(inputs["data"]["path"])
+    elif cap == "document.pdf.compare":
+        if not inputs.get("revised", {}).get("path"):
+            raise ValueError("supply a second PDF as revised")
+        args.append(inputs["revised"]["path"])
+    return {"outputs": HANDLERS[cap](*args)}
 
 
 def describe(_params):

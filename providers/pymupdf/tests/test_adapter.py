@@ -602,6 +602,153 @@ class PyMuPdfTests(AdapterTestCase):
             self.assertIn("document.pdf.decrypt", reply["error"]["message"])
 
 
+class CompareTests(AdapterTestCase):
+    def pdf(self, name, draw, size=(120, 90), rotation=0):
+        path = os.path.join(self.tmp, name)
+        with fitz.open() as doc:
+            for marks in draw:
+                page = doc.new_page(width=size[0], height=size[1])
+                for x, colour in marks:
+                    page.draw_rect((x, 10, x + 10, 20), color=None, fill=colour)
+                page.set_rotation(rotation)
+            doc.save(path)
+        return path
+
+    def comparison_request(self, original, revised, **settings):
+        inputs = {"document": {"path": original}}
+        if revised:
+            inputs["revised"] = {"path": revised}
+        return {"method": "invoke", "params": {
+            "capability": "document.pdf.compare@1", "settings": settings, "inputs": inputs,
+            "output_dir": tempfile.mkdtemp(dir=self.tmp),
+        }}
+
+    def compare(self, original, revised, **settings):
+        return self.call(self.comparison_request(original, revised, **settings))[0]
+
+    def report(self, *args, **settings):
+        result = self.compare(*args, **settings)["result"]["outputs"]["document"]
+        self.assertEqual(result["props"]["bytes"], os.path.getsize(result["path"]))
+        return fitz.open(result["path"]), result["props"]
+
+    def test_same_comparison_produces_identical_pdf_bytes(self):
+        original = self.pdf("old.pdf", [[]])
+        revised = self.pdf("new.pdf", [[(20, (0, 0, 0))]])
+        replies = self.call(*(self.comparison_request(original, revised) for _ in range(2)))
+        first, second = (reply["result"]["outputs"]["document"]["path"] for reply in replies)
+        with open(first, "rb") as a, open(second, "rb") as b:
+            self.assertEqual(a.read(), b.read())
+
+    def test_highlights_both_directions_and_colour_only_changes(self):
+        black = (0, 0, 0)
+        old = self.pdf("old.pdf", [[(10, black), (50, (1, 0, 0)), (70, black)]])
+        new = self.pdf("new.pdf", [[(30, black), (50, (0, 0, 1)), (70, black)]])
+        # The red to blue change is also detectable when luminance differences are ignored.
+        report, props = self.report(old, new, dpi=72, tolerance=60)
+        with report:
+            self.assertEqual(props["changed_pages"], 1)
+            pixels = report[0].get_pixmap()
+            self.assertEqual(pixels.pixel(15, 61), (0, 93, 194))
+            self.assertEqual(pixels.pixel(35, 61), (197, 77, 0))
+            self.assertEqual(pixels.pixel(55, 61), (118, 41, 165))
+            self.assertEqual(pixels.pixel(75, 61), (119, 119, 119))
+            self.assertEqual(pixels.pixel(95, 61), (255, 255, 255))
+
+    def test_changed_only_keeps_original_numbers_and_blank_added_or_removed_pages(self):
+        old = self.pdf("old.pdf", [[], [], []])
+        new = self.pdf("new.pdf", [[], [(10, (0, 0, 0))], [], []])
+        for left, right, label in ((old, new, "Added"), (new, old, "Removed")):
+            report, props = self.report(left, right, pages="changed")
+            with report:
+                self.assertEqual((props["compared_pages"], props["changed_pages"], len(report)), (4, 2, 2))
+                self.assertEqual(props[label.lower() + "_pages"], 1)
+                self.assertIn("Page 2 - Changed", report[0].get_text())
+                self.assertIn("Page 4 - " + label, report[1].get_text())
+        report, props = self.report(old, new)
+        with report:
+            self.assertEqual(len(report), 4)
+            self.assertIn("Page 1 - Unchanged", report[0].get_text())
+
+    def test_same_appearance_and_tolerance_produce_a_valid_summary(self):
+        old = self.pdf("old.pdf", [[(10, (0, 0, 0))]])
+        new = self.pdf("new.pdf", [[(10, (1 / 255, 0, 0))]])
+        for other, tolerance in ((old, 0), (new, 1)):
+            report, props = self.report(old, other, pages="changed", tolerance=tolerance)
+            with report:
+                self.assertEqual(props["changed_pages"], 0)
+                self.assertIn("No visual differences", report[0].get_text())
+        report, props = self.report(old, new)
+        with report:
+            self.assertEqual(props["changed_pages"], 1)
+
+    def test_same_visible_crop_ignores_metadata_and_hidden_artwork(self):
+        paths = []
+        for index in range(2):
+            path = os.path.join(self.tmp, f"crop{index}.pdf")
+            with fitz.open() as doc:
+                page = doc.new_page(width=200, height=200)
+                page.insert_text((60, 80), "Same price")
+                if index:
+                    page.insert_text((10, 20), "Outside the crop")
+                    doc.set_metadata({"title": "Second edition"})
+                page.set_cropbox(fitz.Rect(50, 50, 170, 140))
+                doc.save(path)
+            paths.append(path)
+        report, props = self.report(*paths)
+        with report:
+            self.assertEqual(props["changed_pages"], 0)
+            self.assertIn("Unchanged", report[0].get_text())
+
+    def test_rotated_pages_and_size_only_changes(self):
+        marks = [[(10, (0, 0, 0))]]
+        original = self.pdf("old.pdf", marks)
+        rotated = self.pdf("rotated.pdf", marks, rotation=90)
+        report, props = self.report(original, rotated, dpi=72)
+        with report:
+            self.assertEqual(props["changed_pages"], 1)
+            self.assertIn("120 x 90 to 90 x 120", report[0].get_text())
+            self.assertEqual(report[0].get_pixmap().pixel(75, 61), (197, 77, 0))
+        bigger = self.pdf("larger.pdf", marks, size=(130, 90))
+        report, props = self.report(original, bigger, pages="changed")
+        with report:
+            self.assertEqual(props["changed_pages"], 1)
+            self.assertIn("Size:", report[0].get_text())
+
+    def test_scan_and_visible_note_changes(self):
+        paths = []
+        for index in range(3):
+            path = os.path.join(self.tmp, f"scan{index}.pdf")
+            with fitz.open() as doc:
+                page = doc.new_page(width=120, height=90)
+                png = io.BytesIO()
+                Image.new("RGB", (40, 40), "white" if index == 0 else "black").save(png, "PNG")
+                page.insert_image((10, 10, 50, 50), stream=png.getvalue())
+                if index == 2:
+                    page.add_freetext_annot((60, 10, 115, 40), "New")
+                doc.save(path)
+            paths.append(path)
+        for first, second in zip(paths, paths[1:]):
+            report, props = self.report(first, second)
+            with report:
+                self.assertEqual(props["changed_pages"], 1)
+
+    def test_refuses_bad_settings_missing_input_locked_pdf_and_oversized_page(self):
+        for settings in ({"dpi": 0}, {"dpi": 301}, {"tolerance": -1}, {"tolerance": True}, {"pages": "odd"}):
+            with self.subTest(settings=settings):
+                self.assertIn(next(iter(settings)), self.compare(PDF, PDF, **settings)["error"]["message"])
+        self.assertIn("revised", self.compare(PDF, None)["error"]["message"])
+        png = os.path.join(self.tmp, "image.png")
+        Image.new("RGB", (10, 10)).save(png)
+        self.assertIn("both inputs", self.compare(PDF, png)["error"]["message"])
+        locked = os.path.join(self.tmp, "locked.pdf")
+        with fitz.open(PDF) as doc:
+            doc.save(locked, encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="x", owner_pw="y")
+        for left, right in ((PDF, locked), (locked, PDF)):
+            self.assertIn("decrypt", self.compare(left, right)["error"]["message"])
+        huge = self.pdf("huge.pdf", [[]], size=(10000, 10000))
+        self.assertIn("lower the dpi", self.compare(PDF, huge)["error"]["message"])
+
+
 class FillFormTests(AdapterTestCase):
     """Values are checked twice: what the file stores, and what a reader sees on the page."""
     BOXES = {"name": (150, 70, 400, 90), "auto": (150, 110, 400, 130), "notes": (150, 150, 400, 190),
