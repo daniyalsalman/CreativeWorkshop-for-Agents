@@ -503,6 +503,34 @@ def _bake_for_print(doc):
         doc.bake(annots=True, widgets=True)
 
 
+def pdf_interleave(inp, s, out_dir, backs):
+    order = s.get("back_order", "same")
+    if order not in ("same", "reversed"):
+        raise ValueError("back_order must be same or reversed")
+    out = os.path.join(out_dir, "interleaved.pdf")
+    with fitz.open(inp) as front, fitz.open(backs) as back, fitz.open() as result:
+        for side, doc in (("fronts", front), ("backs", back)):
+            _require_unlocked(doc)
+            if not doc.is_pdf or not len(doc):
+                raise ValueError(f"{side} must be a PDF with at least one page")
+            if doc.get_ocgs():
+                raise ValueError(f"the {side} PDF has layers. Export a flat copy to preserve visibility")
+        if len(front) - len(back) not in (0, 1):
+            raise ValueError(f"Found {len(front)} front pages and {len(back)} back pages. "
+                             "Check for missed scans. Only the last front may lack a back")
+
+        # Keep shared fonts and images available until the last copy from each file.
+        for i in range(len(front)):
+            result.insert_pdf(front, from_page=i, to_page=i, final=i == len(front) - 1)
+            if i < len(back):
+                j = len(back) - 1 - i if order == "reversed" else i
+                result.insert_pdf(back, from_page=j, to_page=j, final=i == len(back) - 1)
+        result.save(out, deflate=True, no_new_id=True)
+        props = {"format": "pdf", "pages": len(result), "front_pages": len(front),
+                 "back_pages": len(back), "bytes": os.path.getsize(out)}
+    return {"document": {"path": out, "format": "pdf", "props": props}}
+
+
 def pdf_booklet(inp, s, out_dir):
     paper = s.get("paper", "a4")
     binding = s.get("binding", "left")
@@ -1145,6 +1173,7 @@ HANDLERS = {
     "document.pdf.compress": pdf_compress,
     "document.pdf.compare": pdf_compare,
     "document.pdf.booklet": pdf_booklet,
+    "document.pdf.interleave": pdf_interleave,
     "vector.convert.to-svg": vector_to_svg,
 }
 
@@ -1158,10 +1187,11 @@ def invoke(params):
             params.get("settings") or {}, params["output_dir"]]
     if cap == "document.pdf.fill-form":
         args.append(inputs["data"]["path"])
-    elif cap == "document.pdf.compare":
-        if not inputs.get("revised", {}).get("path"):
-            raise ValueError("supply a second PDF as revised")
-        args.append(inputs["revised"]["path"])
+    elif cap in ("document.pdf.compare", "document.pdf.interleave"):
+        port = "revised" if cap == "document.pdf.compare" else "backs"
+        if not inputs.get(port, {}).get("path"):
+            raise ValueError(f"supply a second PDF as {port}")
+        args.append(inputs[port]["path"])
     return {"outputs": HANDLERS[cap](*args)}
 
 

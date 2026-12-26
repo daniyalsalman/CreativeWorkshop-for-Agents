@@ -1,0 +1,15 @@
+capability: document.pdf.interleave
+version: 1.0.0
+summary: Interleave front and back scans from two PDFs into reading order after single-sided scanning.
+inputs:
+  document: { type: Document, primary: true }
+  backs: { type: Document }
+outputs:
+  document: { type: Document, primary: true }
+settings:
+  back_order:
+    type: string
+    enum: [same, reversed]
+    default: same
+    description: Choose reversed if the last sheet was scanned first in the backs PDF.
+deterministic: true

@@ -752,6 +752,76 @@ class PyMuPdfTests(AdapterTestCase):
             self.assertIn("document.pdf.decrypt", reply["error"]["message"])
 
 
+class InterleaveTests(AdapterTestCase):
+    def scan(self, name, numbers):
+        path = os.path.join(self.tmp, name + ".pdf")
+        with fitz.open() as doc:
+            for number in numbers:
+                page = doc.new_page(width=200 + number, height=300)
+                page.set_cropbox(fitz.Rect(10, 10, 190, 290))
+                page.set_rotation(90 * (number % 4))
+                if number:
+                    page.insert_text((40, 60), str(number))
+            doc.save(path)
+        return path
+
+    def interleave(self, fronts, backs, **settings):
+        inputs = {"document": {"path": fronts}}
+        if backs:
+            inputs["backs"] = {"path": backs}
+        return self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.interleave@1", "settings": settings,
+            "inputs": inputs, "output_dir": self.tmp,
+        }})[0]
+
+    def test_both_back_orders_preserve_page_geometry_and_searchable_text(self):
+        fronts = self.scan("fronts", [1, 3, 5])
+        for numbers, settings in [([2, 4, 6], {}), ([6, 4, 2], {"back_order": "reversed"})]:
+            with self.subTest(numbers=numbers):
+                backs = self.scan("backs", numbers)
+                result = self.interleave(fronts, backs, **settings)["result"]["outputs"]["document"]
+                self.assertEqual(result["props"]["pages"], 6)
+                with fitz.open(result["path"]) as doc:
+                    self.assertEqual(len(doc), 6)
+                    for number, page in enumerate(doc, 1):
+                        self.assertEqual(page.get_text().strip(), str(number))
+                        self.assertEqual(page.mediabox.width, 200 + number)
+                        self.assertEqual(page.cropbox, fitz.Rect(10, 10, 190, 290))
+                        self.assertEqual(page.rotation, 90 * (number % 4))
+
+    def test_blank_back_is_kept_and_last_front_stays_last(self):
+        fronts = self.scan("fronts", [1, 3, 5])
+        backs = self.scan("backs", [4, 0])
+        result = self.interleave(fronts, backs, back_order="reversed")["result"]["outputs"]["document"]
+        self.assertEqual(result["props"]["front_pages"], 3)
+        self.assertEqual(result["props"]["back_pages"], 2)
+        with fitz.open(result["path"]) as doc:
+            self.assertEqual([page.get_text().strip() for page in doc], ["1", "", "3", "4", "5"])
+
+    def test_mismatches_report_both_counts_before_writing(self):
+        for a, b in [(1, 2), (3, 1)]:
+            fronts = self.scan("fronts", range(a))
+            backs = self.scan("backs", range(b))
+            message = self.interleave(fronts, backs)["error"]["message"]
+            self.assertIn(f"{a} front pages and {b} back pages", message)
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "interleaved.pdf")))
+
+    def test_missing_backs_and_invalid_order(self):
+        self.assertIn("backs", self.interleave(PDF, None)["error"]["message"])
+        self.assertIn("back_order", self.interleave(PDF, PDF, back_order="auto")["error"]["message"])
+
+    def test_rejects_locked_and_layered_scans_on_either_side(self):
+        locked = os.path.join(self.tmp, "locked.pdf")
+        layered = os.path.join(self.tmp, "layers.pdf")
+        with fitz.open(PDF) as doc:
+            doc.save(locked, encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="x", owner_pw="y")
+            doc.add_ocg("Hidden", on=False)
+            doc.save(layered)
+        for source, message in [(locked, "decrypt"), (layered, "layers")]:
+            for inputs in [(source, PDF), (PDF, source)]:
+                self.assertIn(message, self.interleave(*inputs)["error"]["message"])
+
+
 class CompareTests(AdapterTestCase):
     def pdf(self, name, draw, size=(120, 90), rotation=0):
         path = os.path.join(self.tmp, name)

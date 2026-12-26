@@ -1,7 +1,7 @@
 machine: pymupdf
 kind: provider
 implements: provider-protocol@1
-summary: PDF comparison, booklet printing, permanent redaction, compression, PDF-to-SVG export, and Illustrator layers to a layered PSD via PyMuPDF in an isolated process boundary.
+summary: PDF comparison, scan interleaving, booklet printing, permanent redaction, compression, PDF-to-SVG export, and Illustrator layers to a layered PSD via PyMuPDF in an isolated process boundary.
 
 upstream:
   repo: https://github.com/pymupdf/PyMuPDF
@@ -26,9 +26,10 @@ bindings:
   - document.pdf.compress@1
   - document.pdf.compare@1
   - document.pdf.booklet@1
+  - document.pdf.interleave@1
   - vector.convert.to-svg@1
 
-version: 0.5.0
+version: 0.6.0
 status: experimental
 license: Apache-2.0
 maintainers: []
