@@ -69,7 +69,7 @@ TOOLS = [
          ["target", "files"]),
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False}},
     {"name": "inspect", "title": "Inspect a file",
-     "description": "A file's properties (size, format and so on) without opening it.",
+     "description": "Read properties of an image, SVG, audio recording, video or PDF without changing the file.",
      "inputSchema": _obj({"file": {"type": "string", "description": "Path of the file."}}, ["file"]),
      "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
 ]
@@ -239,12 +239,18 @@ class MCP:
         kind = self.registry.type_for_file(path)
         home = (self.registry.media_type(kind) or {}).get("home")
         block = self.registry.block(f"{home}.analyze.properties") if home else None
+        if block is None and (kind in ("Audio", "Video") or path.lower().endswith(".pdf")):
+            block = self.registry.block("media.metadata.read")
         if block is None:
             raise ToolError("inspect.unsupported", f"no way to inspect {kind or 'this file type'} yet",
                             "add a provider with an <domain>.analyze.properties binding")
         result = self.pipeline.run(block["id"], [path], None, None, {})[0]
         with open(result["output"]["path"], encoding="utf-8") as f:
-            return {"file": path, "type": kind, "properties": json.load(f)}
+            props = json.load(f)
+        if block["id"] == "media.metadata.read":
+            kind = props.pop("kind").capitalize()
+            props.pop("tags", None)
+        return {"file": path, "type": kind, "properties": props}
 
     # ------------------------------------------------------------ helpers
 

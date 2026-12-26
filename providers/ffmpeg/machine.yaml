@@ -60,6 +60,7 @@ bindings:
   - video.analyze.detect-scenes@1
   - video.analyze.social-ready@1
   - video.audio.extract@1
+  - video.audio.mix-in@1
   - video.audio.mute@1
   - video.audio.replace@1
   - video.color.adjust@1
@@ -92,7 +93,7 @@ bindings:
   - video.transform.scale@1
   - video.transition.crossfade@1
 
-version: 0.6.1
+version: 0.7.0
 status: experimental
 license: Apache-2.0
 maintainers: []

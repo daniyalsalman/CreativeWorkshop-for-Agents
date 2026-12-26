@@ -82,8 +82,12 @@ def _props(image, fmt):
             "has_alpha": _has_alpha(image), "format": fmt}
 
 
-def _for_jpeg(image):
-    """JPEG has no transparency: lay transparent pixels on white, as a viewer would show them."""
+def _for_export(image, fmt):
+    if fmt == "webp" and image.mode == "RGB" and _has_alpha(image):
+        return image.convert("RGBA")
+    if fmt != "jpeg":
+        return image
+    # JPEG has no transparency, so lay transparent pixels on white.
     if _has_alpha(image):
         background = Image.new("RGB", image.size, (255, 255, 255))
         rgba = image.convert("RGBA")
@@ -109,10 +113,7 @@ def _profile_options(image, fmt):
 def _save(image, output_dir, fmt="png", quality=90, name="image"):
     path = os.path.join(output_dir, f"{name}.{'jpg' if fmt == 'jpeg' else fmt}")
     options = _profile_options(image, fmt)
-    if fmt == "jpeg":
-        image = _for_jpeg(image)
-    elif fmt == "webp" and image.mode == "RGB" and _has_alpha(image):
-        image = image.convert("RGBA")
+    image = _for_export(image, fmt)
     if fmt in ("jpeg", "webp"):
         options["quality"] = quality
     image.save(path, fmt.upper(), **options)
@@ -913,8 +914,7 @@ def geometry_slice(image, s, output_dir):
                 tile = image.crop((x0, y0, max(x0 + 1, x1), max(y0 + 1, y1)))
                 buf = io.BytesIO()
                 options = _profile_options(tile, fmt)
-                if fmt == "jpeg":
-                    tile = _for_jpeg(tile)
+                tile = _for_export(tile, fmt)
                 tile.save(buf, fmt.upper(), **options)
                 name = f"tile_r{r_i + 1}_c{c_i + 1}.{ext}"
                 info = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
@@ -960,17 +960,49 @@ def web_icon_set(image, s, output_dir):
             "props": {"format": "zip", "count": len(pngs) + 1, "bytes": os.path.getsize(out)}}
 
 
+def _playback_frames(im, max_frames):
+    """Keep a separate APNG poster out of both playback timing and pixel compositing."""
+    from PIL.PngImagePlugin import Blend, Disposal
+
+    first = 1 if getattr(im, "default_image", False) else 0
+    total = getattr(im, "n_frames", 1)
+    stop = min(total, first + max_frames) if max_frames > 0 else total
+    if not first:
+        for index in range(stop):
+            im.seek(index)
+            yield im
+        return
+
+    # Pillow would blend the first frame over the poster. Decode each patch as
+    # source pixels and apply it to a transparent canvas in playback order.
+    canvas = Image.new("RGBA", im.size)
+    for index in range(first, stop):
+        im.seek(index)
+        box, blend = im.dispose_extent, im.blend_op
+        im.blend_op = Blend.OP_SOURCE
+        patch = _to_8bit(im.crop(box)).convert("RGBA")
+        previous = canvas.crop(box) if im.dispose_op == Disposal.OP_PREVIOUS else None
+        if blend == Blend.OP_OVER:
+            canvas.alpha_composite(patch, dest=box[:2])
+        else:
+            canvas.paste(patch, box)
+        if "exif" in im.info:
+            canvas.info["exif"] = im.info["exif"]
+        yield canvas
+        if previous is not None:
+            canvas.paste(previous, box)
+        elif im.dispose_op == Disposal.OP_BACKGROUND:
+            canvas.paste((0, 0, 0, 0), box)
+
+
 def animated_extract_frames(inp_path, s, output_dir):
     fmt = str(s.get("format", "png")).lower()
     max_frames = int(s.get("max_frames", 0))
     out = os.path.join(output_dir, "frames.zip")
     frames = []
     with Image.open(inp_path) as im, zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        total = getattr(im, "n_frames", 1)
-        limit = min(total, max_frames) if max_frames > 0 else total
-        for idx in range(limit):
-            im.seek(idx)
-            frame = _to_8bit(ImageOps.exif_transpose(im)).convert("RGBA")
+        for idx, source in enumerate(_playback_frames(im, max_frames)):
+            frame = _to_8bit(ImageOps.exif_transpose(source)).convert("RGBA")
             duration = int(im.info.get("duration", 100))
             buf = io.BytesIO()
             frame.save(buf, fmt.upper())

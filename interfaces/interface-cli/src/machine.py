@@ -50,6 +50,8 @@ class CLI:
             return self._fail({"code": "cli.unknown-verb", "message": f"unknown command {verb!r}",
                                "fix": "use one of: search, describe, plan, run, inspect, add"})
         try:
+            if verb == "search":
+                _check_search_flags(args)
             code = handler(*_parse(args, self.registry)) or 0
             sys.stdout.flush()
             return code
@@ -208,12 +210,17 @@ class CLI:
         kind = self.registry.type_for_file(words[0])
         home = (self.registry.media_type(kind) or {}).get("home")
         block = self.registry.block(f"{home}.analyze.properties") if home else None
+        if block is None and (kind in ("Audio", "Video") or words[0].lower().endswith(".pdf")):
+            block = self.registry.block("media.metadata.read")
         if block is None:
             return self._fail({"code": "inspect.unsupported", "message": f"no way to inspect {kind or 'this file type'} yet",
                                "fix": "add a provider with an <domain>.analyze.properties binding"})
         result = self.pipeline.run(block["id"], words)[0]   # inspect is just a block
         with open(result["output"]["path"], encoding="utf-8") as f:
             props = json.load(f)
+        if block["id"] == "media.metadata.read":
+            kind = props.pop("kind").capitalize()
+            props.pop("tags", None)
         c = self.c
         print(f"{c['b']}{os.path.basename(words[0])}{c['r']}  {c['cy']}{kind}{c['r']}")
         for key, value in props.items():
@@ -314,6 +321,15 @@ class CLI:
         if error.get("fix"):
             print(f"  {c['d']}fix:{c['r']} {error['fix']}", file=sys.stderr)
         return 1
+
+
+def _check_search_flags(args):
+    # Check the original spelling before the shared parser treats typos as utility settings.
+    for arg in args:
+        flag = arg.partition("=")[0]
+        if flag.startswith("--") and flag not in ("--in", "--out", "--explain", "--output"):
+            raise _error("cli.usage", f"unknown search flag {flag}",
+                         "search filters are --in Type and --out Type, e.g. cw search blur --in Video")
 
 
 def _parse(args, registry):

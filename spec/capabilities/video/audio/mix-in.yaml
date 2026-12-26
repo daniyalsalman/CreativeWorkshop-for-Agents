@@ -1,0 +1,16 @@
+capability: video.audio.mix-in
+version: 1.0.0
+summary: Mix background music into a video's existing soundtrack, with optional ducking during speech and loudness normalization.
+inputs:
+  video: { type: Video, primary: true }
+  audio: { type: Audio }
+outputs:
+  video: { type: Video, primary: true }
+settings:
+  original_volume: { type: number, minimum: 0.0, maximum: 2.0, default: 1.0, description: "volume multiplier for the original soundtrack before the final mix" }
+  mix_volume:  { type: number, minimum: 0.0, maximum: 2.0, default: 0.35, description: "volume multiplier for the added audio" }
+  reduction:   { type: number, minimum: 0.0, maximum: 30.0, default: 12.0, description: "how much quieter the added audio gets while the original soundtrack is active, in decibels; 0 keeps a fixed mix" }
+  fade_back:   { type: number, minimum: 0.1, maximum: 5.0, default: 1.0, description: "about how many seconds the added audio takes to return after the original sound stops" }
+  normalize:   { type: boolean, default: true, description: "balance the two tracks before mixing and normalize the finished soundtrack" }
+  target_lufs: { type: number, minimum: -30, maximum: -5, default: -14, description: "target integrated loudness of the finished soundtrack when normalization is enabled" }
+deterministic: true

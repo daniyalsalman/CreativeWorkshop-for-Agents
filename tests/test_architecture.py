@@ -118,6 +118,45 @@ class Pyramid(unittest.TestCase):
                 self.assertEqual(self.s["interface"].main(["search", "blur", flag, "notatype"]), 1)
                 self.assertIn("no blocks match", out.getvalue())
 
+    def test_cli_search_reports_misspelled_filter_flags(self):
+        for flag, args in (
+            ("--inn", ["blur", "--inn", "Video"]),
+            ("--inn", ["blur", "--inn=Video"]),
+            ("--ouut", ["blur", "--ouut", "Video"]),
+            ("--ouut", ["blur", "--ouut=Video"]),
+            ("--inn", ["blur", "--inn"]),
+            ("--ouut", ["blur", "--ouut", "--in", "Image"]),
+            ("--in_put", ["blur", "--in_put=Video"]),
+            ("--inn", ["image.filter.blur", "--inn", "["]),
+        ):
+            with self.subTest(args=args):
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    self.assertEqual(self.s["interface"].main(["search", *args]), 1)
+                self.assertEqual(out.getvalue(), "")
+                self.assertIn("cli.usage", err.getvalue())
+                self.assertIn(f"unknown search flag {flag}", err.getvalue())
+                self.assertIn("--in Type and --out Type", err.getvalue())
+
+        for args in (["--in", "video"], ["--out=Video"]):
+            with self.subTest(args=args), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(self.s["interface"].main(["search", "blur", *args]), 0)
+                self.assertIn("video.", out.getvalue())
+                self.assertNotIn("image.filter.blur", out.getvalue())
+
+    def test_cli_inspect_media_without_printing_embedded_tags(self):
+        for folder, name, kind, prop in (
+            ("audio", "tone.wav", "Audio", "sample_rate"),
+            ("video", "clip.mp4", "Video", "width"),
+            ("document", "sample.pdf", "Document", "pages"),
+        ):
+            path = os.path.join(ROOT, "conformance", "fixtures", folder, name)
+            with self.subTest(name=name), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(self.s["interface"].main(["inspect", path]), 0)
+                self.assertIn(kind, out.getvalue().splitlines()[0])
+                self.assertIn(prop, out.getvalue())
+                self.assertNotIn("tags", out.getvalue())
+
     def test_cli_chain_examples_compile(self):
         for block in self.s["registry"].blocks():
             with self.subTest(block=block["id"]), contextlib.redirect_stdout(io.StringIO()) as out:

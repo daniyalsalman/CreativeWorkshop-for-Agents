@@ -1,7 +1,7 @@
 machine: piexif
 kind: provider
 implements: provider-protocol@1
-summary: Cross-format metadata reader, privacy stripper, and tag writer for images, audio files, and PDFs.
+summary: Read metadata from images, audio, video and PDFs, strip private metadata and write supported tags.
 
 upstream:
   repo: https://github.com/hMatoba/Piexif
@@ -24,7 +24,7 @@ bindings:
   - media.metadata.strip@1
   - media.metadata.write@1
 
-version: 0.1.7
+version: 0.1.8
 status: experimental
 license: Apache-2.0
 maintainers: []

@@ -1,7 +1,7 @@
 machine: opencv
 kind: provider
 implements: provider-protocol@1
-summary: Finds faces in video with OpenCV and YuNet, a tiny face detector (232 KB) that runs many times faster than real time on a CPU.
+summary: Track faces with YuNet and render 3D shot previews with OpenCV on the CPU.
 
 upstream:
   repo: https://github.com/opencv/opencv-python
@@ -29,6 +29,7 @@ fusable: false
 
 bindings:
   - video.analyze.track-faces@1
+  - video.generate.blocking@1
 
 version: 0.1.0
 status: experimental

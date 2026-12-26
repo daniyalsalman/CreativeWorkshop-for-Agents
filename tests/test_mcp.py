@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "assembly"))
@@ -26,6 +27,21 @@ class Protocol(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.mcp = compose(ASSEMBLY)["interface"]
+
+    def test_registration_does_not_wait_for_the_catalog(self):
+        catalog = os.path.join(ROOT, "spec", "media-types", "types.yaml")
+        with mock.patch.dict(os.environ, CW_DEFER_CATALOG="1"), mock.patch("builtins.open", wraps=open) as opened:
+            def reads():
+                return sum(call.args[:1] == (catalog,) for call in opened.call_args_list)
+
+            server = compose(ASSEMBLY)["interface"]
+            self.assertIn("result", server.handle(request(1, "initialize")))
+            self.assertEqual(len(server.handle(request(2, "tools/list"))["result"]["tools"]), 5)
+            self.assertEqual(reads(), 0)
+            for ident in (3, 4):
+                reply = server.handle(request(ident, "tools/call", {"name": "search", "arguments": {"query": "blur"}}))
+                self.assertIn("image.filter.blur", str(reply["result"]["structuredContent"]))
+                self.assertEqual(reads(), 1)
 
     def test_handshake_negotiates_version_and_declares_tools(self):
         reply = self.mcp.handle(request(1, "initialize", {"protocolVersion": "2025-03-26"}))["result"]
@@ -267,6 +283,26 @@ class Tools(unittest.TestCase):
         self.assertFalse(error, data)
         self.assertEqual(data["type"], "Image")
         self.assertTrue(data["properties"])
+
+    def test_inspect_audio_video_and_pdf(self):
+        for folder, name, kind, expected in (
+            ("audio", "tone.wav", "Audio", {"sample_rate": 16000, "duration_sec": 2.0}),
+            ("video", "clip.mp4", "Video", {"width": 160, "height": 120}),
+            ("document", "sample.pdf", "Document", {"pages": 2}),
+        ):
+            with self.subTest(name=name):
+                shutil.copy(os.path.join(ROOT, "conformance", "fixtures", folder, name), self.work)
+                data, error = self.call("inspect", file=name)
+                self.assertFalse(error, data)
+                self.assertEqual(data["type"], kind)
+                self.assertNotIn("tags", data["properties"])
+                for key, value in expected.items():
+                    self.assertEqual(data["properties"][key], value)
+
+    def test_inspect_still_reports_unsupported_files(self):
+        path = os.path.join(ROOT, "conformance", "fixtures", "text", "sample.txt")
+        data, error = self.call("inspect", file=path)
+        self.assertEqual((error, data["code"]), (True, "inspect.unsupported"))
 
 
 class RealStdio(unittest.TestCase):

@@ -1,4 +1,4 @@
-"""piexif provider: read, strip, and write metadata on images, audio files, and PDFs."""
+"""Read image, audio, video and PDF metadata, and edit supported tags."""
 import base64
 import heapq
 import io
@@ -10,6 +10,7 @@ import sys
 import tempfile
 import zlib
 
+import av
 import fitz
 import mutagen
 import mutagen.apev2
@@ -24,6 +25,7 @@ EasyID3.RegisterTXXXKey("description", "Description")
 
 _IMAGE_EXTS = {"png", "jpg", "jpeg", "webp", "tif", "tiff", "bmp", "gif"}
 _AUDIO_EXTS = {"mp3", "flac", "ogg", "m4a", "mp4", "opus", "wav", "aiff"}
+_VIDEO_EXTS = {"mp4", "mov", "mkv", "webm", "avi", "m4v", "flv", "ts"}
 
 
 def _json_safe(val):
@@ -39,6 +41,49 @@ def _json_safe(val):
     if isinstance(val, (int, float, bool, str)) or val is None:
         return val
     return str(val)
+
+
+def _container_properties(src):
+    # Read local stream headers only. A cover image is not a video track.
+    # Keep protocol restrictions on the container. Passing them to codecs too
+    # can crash PyAV when the demuxer discovers streams during probing (FLV).
+    with open(src, "rb") as f, av.open(f, container_options={"protocol_whitelist": ""}) as media:
+        video = next((s for s in media.streams.video if not s.disposition & av.stream.Disposition.attached_pic), None)
+        audio = next(iter(media.streams.audio), None)
+        if video is None and audio is None:
+            raise ValueError("no audio or video track found")
+        props = {"kind": "video" if video is not None else "audio", "tags": dict(media.metadata)}
+        if media.duration is not None:
+            props["duration_sec"] = round(media.duration / av.time_base, 3)
+        if video is not None:
+            props.update(width=video.width, height=video.height, video_codec=video.codec_context.codec.canonical_name)
+            if video.average_rate:
+                props["fps"] = float(video.average_rate)
+        if audio is not None:
+            props.update(sample_rate=audio.sample_rate, audio_codec=audio.codec_context.codec.canonical_name)
+        return props
+
+
+def _media_metadata(src, ext):
+    tagged = None
+    if ext in _AUDIO_EXTS:
+        try:
+            tagged = mutagen.File(src, easy=True) or mutagen.File(src)
+        except mutagen.MutagenError:
+            pass  # Some containers have no tags that Mutagen can read.
+    try:
+        props = _container_properties(src)
+    except av.FFmpegError:
+        # An invalid optional chunk can leave the audio header perfectly readable.
+        if ext in _VIDEO_EXTS or tagged is None or not tagged.info:
+            raise
+        props = {"kind": "audio", "tags": {}, "duration_sec": round(tagged.info.length, 3)}
+        if hasattr(tagged.info, "sample_rate"):
+            props["sample_rate"] = tagged.info.sample_rate
+    if tagged is not None and tagged.tags:
+        # Keep existing tag keys without returning a second copy under different names.
+        props["tags"] = {str(k): _json_safe(v) for k, v in tagged.tags.items()}
+    return props
 
 
 def _read_metadata(src):
@@ -89,16 +134,8 @@ def _read_metadata(src):
             doc.close()
         return info
 
-    if ext in _AUDIO_EXTS:
-        audio = mutagen.File(src, easy=True) or mutagen.File(src)
-        info["kind"] = "audio"
-        if audio is not None:
-            if getattr(audio, "info", None):
-                info["duration_sec"] = round(float(getattr(audio.info, "length", 0.0)), 3)
-                if hasattr(audio.info, "sample_rate"):
-                    info["sample_rate"] = int(audio.info.sample_rate)
-            if audio.tags:
-                info["tags"] = {str(k): _json_safe(v) for k, v in audio.tags.items()}
+    if ext in _VIDEO_EXTS or ext in _AUDIO_EXTS or ext in ("aac", "wma"):
+        info.update(_media_metadata(src, ext))
         return info
 
     info["kind"] = "file"

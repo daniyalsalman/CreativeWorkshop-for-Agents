@@ -52,7 +52,19 @@
     const file = conversion ? "photo." + conversion[1] : EXAMPLE_FILES[id] || FILES[item.input];
     const format = conversion && ({ jpg: "jpeg", tif: "tiff" }[conversion[2]] || conversion[2]);
     const settings = format ? " --format " + format : "";
-    const extra = Object.entries(item.extraInputs || {}).map(([name, kind]) => [name, FILES[kind]]);
+    const used = new Set(file ? [file] : []);
+    const extra = Object.entries(item.extraInputs || {}).map(([name, kind]) => {
+      let source = FILES[kind];
+      if (source && used.has(source)) {
+        const dot = source.lastIndexOf(".");
+        const ext = dot > 0 ? source.slice(dot) : "";
+        const stem = name.replaceAll("_", "-");
+        source = stem + ext;
+        for (let n = 2; used.has(source); n++) source = stem + "-" + n + ext;
+      }
+      if (source) used.add(source);
+      return [name, source];
+    });
     const runnable = file && extra.every(([, source]) => source);
     const filenames = [file, ...extra.map(([, source]) => source)].map(source => '<code>' + esc(source) + '</code>');
     const extraFlags = extra.map(([name, source]) => " --" + name.replaceAll("_", "-") + " " + source).join("");

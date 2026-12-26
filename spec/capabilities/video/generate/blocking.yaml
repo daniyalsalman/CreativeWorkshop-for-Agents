@@ -1,0 +1,20 @@
+capability: video.generate.blocking
+version: 1.0.0
+summary: Rehearse camera movement and actor blocking in a silent 3D shot preview.
+inputs:
+  plan:
+    type: Data
+    primary: true
+    description: >-
+      UTF-8 JSON up to 64 KiB. Set duration in seconds (0.25 to 15).
+      Optionally supply camera and target paths and an actors list of 1 to 12 foot paths.
+      Each path is [[x,y,z],[x,y,z]] in metres, Y up, with coordinates from -100 to 100.
+      Keep the camera and target apart in X or Z for the entire shot.
+      Use {"duration": 2} for a sample crossing.
+outputs:
+  video: { type: Video, primary: true, description: "Silent MP4 of projected markers on a metre grid" }
+settings:
+  fps: { type: integer, minimum: 8, maximum: 30, default: 24, description: "frames per second" }
+  vertical_fov: { type: number, minimum: 15, maximum: 100, default: 42, description: "vertical field of view in degrees" }
+  portrait: { type: boolean, default: false, description: "use 360 by 640 instead of 640 by 360" }
+deterministic: true

@@ -3,4 +3,4 @@
 # Point your MCP client at this file. Files are written under $CW_WORKSPACE (default: the current folder).
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # Through sh, so it also starts where unpacking an archive dropped the executable bit.
-CW_ASSEMBLY="$ROOT/assembly/mcp.yaml" exec /bin/sh "$ROOT/bin/cw" "$@"
+CW_DEFER_CATALOG=1 CW_ASSEMBLY="$ROOT/assembly/mcp.yaml" exec /bin/sh "$ROOT/bin/cw" "$@"

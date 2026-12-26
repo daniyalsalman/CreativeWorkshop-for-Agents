@@ -98,12 +98,78 @@ class Adapter(unittest.TestCase):
         grid = _open_copy(out["path"]).convert("RGB")
         self.assertEqual([grid.getpixel((x, 10)) for x in (60, 100)], [(0, 0, 255), (0, 255, 0)])
 
+    def test_webp_tiles_preserve_png_transparent_color(self):
+        image = Image.new("RGB", (64, 48), "blue")
+        image.paste("orange", (16, 12, 48, 36))
+        image.save(self.rgba, transparency=(0, 0, 255))
+        alpha = _open_copy(self.rgba).convert("RGBA").getchannel("A")
+        settings = {"columns": 2, "rows": 1, "format": "webp"}
+        archive = self.invoke("image.geometry.slice", settings)["result"]["outputs"]["archive"]
+        with zipfile.ZipFile(archive["path"]) as zf:
+            for col in (1, 2):
+                tile = Image.open(io.BytesIO(zf.read(f"tile_r1_c{col}.webp")))
+                expected = alpha.crop(((col - 1) * 32, 0, col * 32, 48))
+                self.assertEqual(tile.convert("RGBA").getchannel("A").tobytes(), expected.tobytes())
+
     def test_png_slice_tiles_keep_transparency(self):
         path = self.png("clear.png", Image.new("RGBA", (8, 8), (255, 0, 0, 0)))
         result = self.invoke("image.geometry.slice", {"columns": 1, "rows": 1, "format": "png"}, path)["result"]["outputs"]["archive"]
         with zipfile.ZipFile(result["path"]) as zf:
             tile = Image.open(io.BytesIO(zf.read("tile_r1_c1.png")))
             self.assertEqual(tile.convert("RGBA").getpixel((4, 4))[3], 0)
+
+    def test_apng_extraction_counts_only_playback_frames(self):
+        poster, red, blue = [Image.new("RGB", (8, 8), color) for color in ("black", "red", "blue")]
+        for separate in (True, False):
+            frames = [poster, red, blue] if separate else [red, blue]
+            frames[0].save(self.rgba, save_all=True, append_images=frames[1:],
+                           default_image=separate, duration=[120, 300])
+            for limit in (0, 1):
+                with self.subTest(default_image=separate, max_frames=limit):
+                    response = self.invoke("image.animated.extract-frames", {"max_frames": limit})
+                    archive = response["result"]["outputs"]["archive"]
+                    with zipfile.ZipFile(archive["path"]) as zf:
+                        manifest = json.loads(zf.read("manifest.json"))
+                        expected = [(red, 120), (blue, 300)][:limit or 2]
+                        self.assertEqual(manifest["frame_count"], len(expected))
+                        for i, (image, duration) in enumerate(expected):
+                            entry = manifest["frames"][i]
+                            self.assertEqual((entry["index"], entry["duration_ms"]), (i, duration))
+                            self.assertEqual(entry["file"], f"frame_{i + 1:04d}.png")
+                            actual = Image.open(io.BytesIO(zf.read(entry["file"])))
+                            self.assertEqual(actual.convert("RGB").tobytes(), image.tobytes())
+
+    def test_apng_poster_cannot_color_translucent_playback(self):
+        red = Image.new("RGBA", (4, 4), (255, 0, 0, 128))
+        green = Image.new("RGBA", (4, 4), (0, 255, 0, 128))
+        for color in ("black", "blue"):
+            poster = Image.new("RGBA", red.size, color)
+            poster.save(self.rgba, save_all=True, default_image=True, append_images=[red, green],
+                        duration=[120, 300], blend=[1, 1])
+            for limit in (0, 1):
+                with self.subTest(poster=color, max_frames=limit):
+                    result = self.invoke("image.animated.extract-frames", {"max_frames": limit})
+                    with zipfile.ZipFile(result["result"]["outputs"]["archive"]["path"]) as zf:
+                        frames = json.loads(zf.read("manifest.json"))["frames"]
+                        self.assertEqual([f["duration_ms"] for f in frames], [120] if limit else [120, 300])
+                        expected = [red, Image.alpha_composite(red, green)]
+                        for frame, wanted in zip(frames, expected):
+                            image = _open_copy(io.BytesIO(zf.read(frame["file"])))
+                            self.assertEqual(image.convert("RGBA").tobytes(), wanted.tobytes())
+
+    def test_apng_disposal_uses_the_playback_canvas(self):
+        poster, red, green = [Image.new("RGBA", (5, 5), color) for color in ("blue", "red", "green")]
+        dot = Image.new("RGBA", red.size)
+        dot.putpixel((2, 2), (255, 255, 255, 255))
+        for disposal, background in ((1, (0, 0, 0, 0)), (2, (255, 0, 0, 255))):
+            with self.subTest(disposal=disposal):
+                poster.save(self.rgba, save_all=True, default_image=True, append_images=[red, green, dot],
+                            duration=[100] * 3, blend=[0, 0, 1], disposal=[0, disposal, 0])
+                result = self.invoke("image.animated.extract-frames", {})
+                with zipfile.ZipFile(result["result"]["outputs"]["archive"]["path"]) as zf:
+                    frame = _open_copy(io.BytesIO(zf.read("frame_0003.png"))).convert("RGBA")
+                    self.assertEqual(frame.getpixel((0, 0)), background)
+                    self.assertEqual(frame.getpixel((2, 2)), (255, 255, 255, 255))
 
     def test_exif_orientation_is_applied_before_editing(self):
         exif = Image.Exif()

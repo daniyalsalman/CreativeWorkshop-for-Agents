@@ -10,6 +10,7 @@ import wave
 import zlib
 from pathlib import Path
 
+import av
 import fitz
 import piexif
 from mutagen.apev2 import APEv2
@@ -29,6 +30,44 @@ class TestPiexifAdapter(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_mp4_properties_follow_the_tracks(self):
+        clip = Path(__file__).resolve().parents[3] / "conformance" / "fixtures" / "video" / "clip.mp4"
+        meta = adapter._read_metadata(str(clip))
+        self.assertEqual(meta["kind"], "video")
+        self.assertEqual((meta["width"], meta["height"]), (160, 120))
+        self.assertEqual(meta["sample_rate"], 16000)
+        self.assertAlmostEqual(meta["duration_sec"], 2.0, places=1)
+
+        # Remux each track alone to keep the same extension without re-encoding.
+        for kind in ("audio", "video"):
+            with self.subTest(kind=kind):
+                path = os.path.join(self.tmp.name, kind + ".mp4")
+                with av.open(str(clip)) as src, av.open(path, "w") as dst:
+                    stream = next(s for s in src.streams if s.type == kind)
+                    output = dst.add_stream_from_template(stream)
+                    for packet in src.demux(stream):
+                        if packet.dts is not None:
+                            packet.stream = output
+                            dst.mux(packet)
+                meta = adapter._read_metadata(path)
+                self.assertEqual(meta["kind"], kind)
+                self.assertEqual("width" in meta, kind == "video")
+                self.assertEqual("sample_rate" in meta, kind == "audio")
+
+    def test_flv_with_mp3_audio_reports_the_codec(self):
+        # FLV discovers its streams during probing. The decoder may be named mp3float.
+        path = os.path.join(self.tmp.name, "audio.flv")
+        with av.open(path, "w") as dst:
+            stream = dst.add_stream("mp3", rate=44100)
+            frame = av.AudioFrame(format="s16", layout="mono", samples=4608)
+            frame.sample_rate = 44100
+            for plane in frame.planes:
+                plane.update(bytes(plane.buffer_size))
+            dst.mux(stream.encode(frame))
+            dst.mux(stream.encode(None))
+        meta = adapter._read_metadata(path)
+        self.assertEqual((meta["kind"], meta["audio_codec"], meta["sample_rate"]), ("audio", "mp3", 44100))
 
     def test_title_edits_preserve_jpeg_and_webp_pixels_and_profile(self):
         image = Image.frombytes("RGB", (16, 16), bytes(range(256)) * 3)
@@ -482,8 +521,20 @@ class TestPiexifAdapter(unittest.TestCase):
             tags += chunk(kind, b"ID3\x03\x00\x00\x00\x00\x00\x00" + name)
         path = Path(self.tmp.name, "note.wav")
         path.write_bytes(riff(fmt + tags + cue + audio))
+        # A short broadcast extension need not hide an otherwise valid PCM stream.
+        props = adapter._read_metadata(str(path))
+        self.assertEqual((props["sample_rate"], props["duration_sec"]), (8000, 0.008))
         stripped, _, _ = adapter._strip_metadata(str(path), self.tmp.name, True, True)
         self.assertEqual(Path(stripped).read_bytes(), riff(fmt + cue + audio))
+
+    def test_read_keeps_wav_info_tags_without_id3(self):
+        path = Path(self.tmp.name, "artist.wav")
+        with wave.open(str(path), "wb") as wav:
+            wav.setparams((1, 2, 8000, 0, "NONE", ""))
+            wav.writeframes(bytes(128))
+        data = path.read_bytes() + b"LIST\x14\x00\x00\x00INFOIART\x08\x00\x00\x00Artist!\x00"
+        path.write_bytes(data[:4] + struct.pack("<I", len(data) - 8) + data[8:])
+        self.assertEqual(adapter._read_metadata(str(path))["tags"]["artist"], "Artist!")
 
 
     def test_write_read_strip(self):

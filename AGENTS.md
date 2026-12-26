@@ -14,41 +14,52 @@ you call by name. Reading source code wastes the person's time and tokens.
 
 ## 1. Set up (once)
 
-```bash
-git clone --depth 1 https://github.com/imagine-art/CreativeWorkshop-for-Agents "$HOME/.creative-workshop"
-"$HOME/.creative-workshop/bin/cw" search   # first call prepares everything inside the folder
-```
-
-At the start of each session, update quietly (fast-forward only, never touches local work):
+Keep the user's project as the working directory. Set `CW_ROOT` to the absolute path of
+the CreativeWorkshop checkout in each new shell. If this project is the checkout, use
+`CW_ROOT="$PWD"`. Otherwise the default installation is below.
 
 ```bash
-bin/cw-sync update --quiet
+CW_ROOT="$HOME/.creative-workshop"
+if [ ! -d "$CW_ROOT" ]; then
+  git clone --depth 1 https://github.com/imagine-art/CreativeWorkshop-for-Agents "$CW_ROOT"
+fi
+"$CW_ROOT/bin/cw" search "resize"
 ```
 
-`bin/cw-sync install` would schedule this in the OS. It is the one thing outside the folder, so only do it if the person asks.
+At the start of each session, update quietly (fast-forward only, never touches local work).
+
+```bash
+"$CW_ROOT/bin/cw-sync" update --quiet
+```
+
+`cw-sync install` would schedule this in the OS. It is the one thing outside the folder, so only do it if the person asks.
 
 ## 2. Use it like an API
 
-Best: register the MCP server once, then call `search`, `describe`, `run` as tools.
+For MCP, run the first search above before connecting. Register the server once for
+the client you use, then call `search`, `describe`, `plan`, `run` and `inspect` directly.
 
 ```bash
-claude mcp add creative-workshop -- "$HOME/.creative-workshop/bin/cw-mcp"
+claude mcp add creative-workshop -- "$CW_ROOT/bin/cw-mcp"
+codex mcp add creative-workshop -- "$CW_ROOT/bin/cw-mcp"
 ```
 
-Or the same three calls on the command line (`bin\cw.cmd` on Windows):
+For Windows, follow the [PowerShell setup](interfaces/interface-mcp/README.md#windows-powershell).
+On the command line, use absolute launcher paths and leave the user's files in their project.
 
 ```bash
-bin/cw search "rig a character"                      # what exists, by intent
-bin/cw describe animation.rig-2d.from-layers         # inputs, outputs, settings: all you need
-bin/cw run animation.character.rig-after-effects hero.psd -o hero-rig.zip
+"$CW_ROOT/bin/cw" search "rig a character"
+"$CW_ROOT/bin/cw" describe animation.rig-2d.from-layers
+"$CW_ROOT/bin/cw" run animation.character.rig-after-effects hero.psd -o hero-rig.zip
+"$CW_ROOT/bin/cw" run image.social.retro-avatar "$CW_ROOT/examples/landscape.png" -o retro-avatar.webp
 ```
 
-- A failed run returns `fix`: do what it says.
-- `bin/cw describe <id> --explain` names the exact upstream code (repo, pinned ref, files, entry). Only for curiosity or debugging.
+- A failed run returns `fix`. Use it to correct the inputs.
+- `"$CW_ROOT/bin/cw" describe <id> --explain` names the upstream code, pinned ref, files and entry.
 
 ## 3. Pipelines
 
-A pipeline is one YAML file: steps run in order, each output feeds the next. Write it anywhere, run it with `bin/cw run my-pipeline.yaml <file>`.
+A pipeline is one YAML file: steps run in order, each output feeds the next. Write it anywhere, run it with `"$CW_ROOT/bin/cw" run my-pipeline.yaml <file>`.
 
 ```yaml
 recipe: animation.character.rig-after-effects
@@ -78,14 +89,17 @@ steps:
   reel:  { use: video.subtitle.burn-in,     in: { video: $tall, subtitle: $words }, with: { style: highlight, font_size: 0 } }
 ```
 
-These write a folder: `bin/cw run my-reel.yaml clip.mp4 -o out/`. The ready-made ones are
+These write a folder: `"$CW_ROOT/bin/cw" run my-reel.yaml clip.mp4 -o out/`. The ready-made ones are
 `video.social.post-kit` and `audio.social.post-kit`. To change one, copy its file and edit a line.
 
-`bin/cw plan my-pipeline.yaml <file>` checks it before running. If the pipeline is useful to others, save it under `recipes/<domain>/<group>/` and share it (section 5).
+`"$CW_ROOT/bin/cw" plan my-pipeline.yaml <file>` checks it before running. If the pipeline is useful to others, save it under `recipes/<domain>/<group>/` and share it (section 5).
 
 ## 4. Missing something? Build it here, show it, then share it
 
-1. `bin/cw search` first. One utility, one implementation: if it exists, use it.
+For development and sharing in sections 4 and 5, work in the CreativeWorkshop
+checkout. Run `cd "$CW_ROOT"` in a separate shell with the installation path set.
+
+1. `"$CW_ROOT/bin/cw" search` first. One utility, one implementation: if it exists, use it.
 2. Find the open-source project that already does it. Integrate, never rewrite.
 3. Build it in this folder on a branch `cw/<utility>`, following `docs/guides/adding-a-provider.md`:
    a contract in `spec/capabilities/`, a provider in `providers/<tool>/` (pinned wheels, sparse `source.paths`
@@ -103,7 +117,7 @@ These write a folder: `bin/cw run my-reel.yaml clip.mp4 -o out/`. The ready-made
 ## 5. Sharing back
 
 The goal: anything you build for one person works for everyone after merge, with nothing to set up.
-A PR must carry the contract, the provider, its tests and a fixture, so `bin/cw run` just works.
+A PR must carry the contract, the provider, its tests and a fixture, so `cw run` just works.
 
 - **Ask once, ever.** The first time you have something to share, ask in one plain sentence:
   *"I can share the improvements I make back to the open toolbox under your GitHub account, so they keep working for you and others. OK?"*

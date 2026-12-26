@@ -359,5 +359,21 @@ def _load(path):
         return yaml.safe_load(f)
 
 
+class _DeferredRegistry:
+    """The MCP handshake and tool list need no catalog. Load it on first use."""
+
+    def __init__(self, paths):
+        self._paths = paths
+        self._registry = None
+
+    def __getattr__(self, name):
+        if self._registry is None:
+            self._registry = Registry(*self._paths)
+        return getattr(self._registry, name)
+
+
 def create(config, deps):
-    return Registry(config["spec_dir"], config["providers_dir"], config["recipes_dir"])
+    paths = (config["spec_dir"], config["providers_dir"], config["recipes_dir"])
+    if os.environ.get("CW_DEFER_CATALOG") == "1":
+        return _DeferredRegistry(paths)
+    return Registry(*paths)

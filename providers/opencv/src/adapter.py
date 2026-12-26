@@ -105,7 +105,28 @@ def track_faces(path, settings, out_dir):
     return {"faces": {"path": out, "format": "json", "props": {"count": len(faces)}}}
 
 
-HANDLERS = {"video.analyze.track-faces": ("video", track_faces)}
+def preview(path, settings, out_dir):
+    # The isolated protocol process does not include the adapter's directory on sys.path.
+    if os.path.dirname(__file__) not in sys.path:
+        sys.path.insert(0, os.path.dirname(__file__))
+    import blocking
+    import cv2
+    try:
+        plan = blocking.shot(path)
+    except OSError as exc:
+        raise ProviderError("input.unreadable", str(exc), "Check the path to the JSON shot plan.") from exc
+    except (ValueError, RecursionError) as exc:
+        raise ProviderError("input.invalid", str(exc),
+                            'Start with {"duration": 2} and supply two XYZ points per path.') from exc
+    try:
+        return {"video": blocking.render(plan, settings, out_dir)}
+    except (OSError, RuntimeError, cv2.error) as exc:
+        raise ProviderError("provider.failed", str(exc),
+                            "Check available disk space, output permissions and MP4 encoder support.") from exc
+
+
+HANDLERS = {"video.analyze.track-faces": ("video", track_faces),
+            "video.generate.blocking": ("plan", preview)}
 
 
 def describe(_params):
