@@ -1,0 +1,17 @@
+source: github.com/pyvista/fast-simplification
+name: fast-simplification
+discovered: '2026-12-26'
+via:
+- research:3d-animation
+language: Python
+license: MIT
+forms:
+- library
+integration: library
+install: pip install fast-simplification
+status: integrated
+selected_for:
+- 3d.mesh.decimate
+notes: 'Quadric decimation with prebuilt wheels, used inside the trimesh provider. Its collapse map carries
+  vertex colours across.'
+risks: drops texture coordinates, so textured meshes are refused; open borders can shrink slightly

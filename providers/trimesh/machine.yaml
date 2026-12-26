@@ -1,7 +1,7 @@
 machine: trimesh
 kind: provider
 implements: provider-protocol@1
-summary: 3D mesh inspection, measurement, repair, transformation, and format export (GLB, glTF, OBJ, STL, PLY, OFF, 3MF).
+summary: 3D mesh inspection, measurement, repair, decimation, transformation, and format export (GLB, glTF, OBJ, STL, PLY, OFF, 3MF).
 
 upstream:
   repo: https://github.com/mikedh/trimesh
@@ -9,6 +9,10 @@ upstream:
   version: "5.2.5"
   license: MIT
   forms: [library]
+  also:
+    - repo: https://github.com/pyvista/fast-simplification
+      version: "0.2.0"
+      license: MIT
 integration: library
 
 runtime:
@@ -23,10 +27,11 @@ bindings:
   - 3d.analyze.inspect@1
   - 3d.analyze.measure@1
   - 3d.format.convert@1
+  - 3d.mesh.decimate@1
   - 3d.mesh.repair@1
   - 3d.mesh.transform@1
 
-version: 0.2.3
+version: 0.3.0
 status: experimental
 license: Apache-2.0
 maintainers: []
