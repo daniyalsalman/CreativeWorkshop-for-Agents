@@ -179,7 +179,12 @@ def resize(image, s):
 
 
 def rotate(image, s):
-    return image.rotate(s["degrees"], resample=Image.Resampling.BICUBIC, expand=s["expand"])
+    # Pillow's bicubic rotation samples 16-bit modes as individual bytes.
+    gray16 = image.mode.startswith("I;16")
+    if gray16:
+        image = image.convert("I")
+    result = image.rotate(s["degrees"], resample=Image.Resampling.BICUBIC, expand=s["expand"])
+    return result.convert("I;16") if gray16 else result
 
 
 GRAVITY = {

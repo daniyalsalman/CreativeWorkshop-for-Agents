@@ -357,6 +357,17 @@ class Adapter(unittest.TestCase):
         self.assertEqual(image.getpixel((0, 0))[3], 0)
         self.assertEqual(image.getpixel((28, 0)), (255, 255, 255, 255))
 
+    def test_rotate_preserves_16_bit_brightness(self):
+        for value in (32768, 49152, 65535):
+            path = self.png("gray.png", Image.new("I;16", (83, 59), value))
+            for angle in (45, 90):
+                with self.subTest(value=value, angle=angle):
+                    settings = {"degrees": angle, "expand": True}
+                    out = self.invoke("image.geometry.rotate", settings, path)["result"]["outputs"]["image"]
+                    with Image.open(out["path"]) as result:
+                        self.assertEqual(result.mode, "I;16")
+                        self.assertEqual(result.getpixel((result.width // 2, result.height // 2)), value)
+
     def test_crop_by_box_keeps_only_that_rectangle(self):
         out = self.invoke("image.geometry.crop@1", {"box": "4, 2, 10, 6", "aspect": 1, "gravity": "center"})
         image = _open_copy(out["result"]["outputs"]["image"]["path"])
