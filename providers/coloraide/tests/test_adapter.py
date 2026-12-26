@@ -3,6 +3,7 @@
     .cw/envs/coloraide/bin/python -I providers/coloraide/tests/test_adapter.py
 """
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -12,6 +13,8 @@ import unittest
 import xml.etree.ElementTree as ET
 
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
+sys.path.insert(0, os.path.dirname(ADAPTER))
+import adapter  # noqa: E402
 
 
 class Adapter(unittest.TestCase):
@@ -411,6 +414,115 @@ class Adapter(unittest.TestCase):
                 ref = self.output("color.convert.values@1", {"space": "srgb", "mapping": "clip"},
                                   self.write("color.json", {"color": text}), "color", "converted")
                 self.assertEqual(self.read(ref)["hex"], "#ff6600")
+
+
+class Patterns(unittest.TestCase):
+    STYLES = ("dots", "blobs", "stripes", "waves", "triangles", "hexagons")
+    DEFAULTS = {"style": "triangles", "seed": 1, "size": 512, "cells": 8, "shade": 0.06,
+                "background": "palette", "repeat": 1}
+    SVG = "{http://www.w3.org/2000/svg}"
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def make(self, colors=("#112233", "#ff6600", "#0066ff"), **settings):
+        out = tempfile.mkdtemp(dir=self.dir)
+        source = os.path.join(out, "in.palette")
+        with open(source, "w", encoding="utf-8") as f:
+            json.dump({"colors": list(colors)}, f)
+        request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+            "capability": "color.generate.pattern@1", "settings": {**self.DEFAULTS, **settings},
+            "inputs": {"palette": {"path": source}}, "output_dir": out}}
+        done = subprocess.run([sys.executable, "-I", ADAPTER], input=json.dumps(request) + "\n",
+                              capture_output=True, text=True, check=True)
+        reply = json.loads(done.stdout)
+        if "error" in reply:
+            return reply["error"]
+        with open(reply["result"]["outputs"]["vector"]["path"], "rb") as f:
+            return f.read()
+
+    def shapes(self, data):
+        return [e for e in ET.fromstring(data).iter() if e.tag in (self.SVG + "path", self.SVG + "circle")]
+
+    def test_the_same_seed_gives_the_same_file_and_another_seed_does_not(self):
+        for style in self.STYLES:
+            with self.subTest(style):
+                self.assertEqual(self.make(style=style, seed=7), self.make(style=style, seed=7))
+                self.assertNotEqual(self.make(style=style, seed=7), self.make(style=style, seed=8))
+
+    def test_every_style_is_seamless_at_every_density(self):
+        for style in self.STYLES:
+            for cells in (2, 3, 9, 32):
+                with self.subTest(style=style, cells=cells):
+                    shapes, _ = adapter._pattern_layout(style, 3, 512, cells)
+                    height = adapter._pattern_height(style, 512, cells)
+                    drawn = [c for shape in shapes for c in adapter._pattern_wrap(shape, 512, 1, height)]
+                    corners = {tuple(round(v, 3) for v in adapter._pattern_bounds(c)) for c in drawn}
+                    # whatever shows at one edge must also arrive from the opposite side
+                    for copy in drawn:
+                        for dx, dy in ((512, 0), (-512, 0), (0, height), (0, -height)):
+                            left, top, right, bottom = adapter._pattern_bounds(adapter._pattern_shifted(copy, dx, dy))
+                            if right > 0.01 and bottom > 0.01 and left < 511.99 and top < height - 0.01:
+                                self.assertIn(tuple(round(v, 3) for v in (left, top, right, bottom)), corners)
+
+    def test_only_palette_colours_are_used_when_shade_is_off(self):
+        for style in self.STYLES:
+            with self.subTest(style):
+                data = self.make(style=style, shade=0)
+                self.assertLessEqual({e.get("fill") for e in self.shapes(data)}, {"#112233", "#ff6600", "#0066ff"})
+
+    def test_bands_that_touch_never_share_a_colour(self):
+        for style in ("stripes", "waves"):
+            for seed in range(8):
+                fills = []
+                for e in self.shapes(self.make(style=style, seed=seed, shade=0, cells=7)):
+                    if not fills or fills[-1] != e.get("fill"):
+                        fills.append(e.get("fill"))
+                self.assertGreaterEqual(len(fills), 7, (style, seed))
+
+    def test_one_colour_still_shows_a_pattern(self):
+        data = self.make(colors=["#336699"], style="dots", shade=0)
+        self.assertNotIn("#336699", {e.get("fill") for e in self.shapes(data)})
+
+    def test_one_colour_has_contrast_in_every_tiled_style(self):
+        for style in ("stripes", "waves", "triangles", "hexagons"):
+            with self.subTest(style=style):
+                shapes = self.shapes(self.make(colors=["#336699"], style=style, shade=0))
+                self.assertGreater(len({e.get("fill") for e in shapes}), 1)
+
+    def test_transparency_background_and_repeat(self):
+        data = self.make(colors=["#00000000", "#ff000080"], style="dots", shade=0)
+        self.assertEqual({e.get("fill-opacity") for e in self.shapes(data)}, {"0.502"})
+        self.assertIsNone(ET.fromstring(self.make(style="dots", background="none")).find(f".//{self.SVG}rect"))
+        root = ET.fromstring(self.make(repeat=3, size=100))
+        self.assertEqual(root.get("width"), "300")
+        self.assertGreater(len(self.shapes(self.make(repeat=3))), 6 * len(self.shapes(self.make())))
+
+    def test_hexagons_stay_regular(self):
+        for cells in (2, 3, 8, 32):
+            with self.subTest(cells=cells):
+                shape = adapter._pattern_layout("hexagons", 1, 512, cells)[0][0][1]
+                sides = [math.dist(shape[i - 1], shape[i]) for i in range(6)]
+                # the height is a whole number of pixels, which is the only unevenness left
+                self.assertLess(max(sides) - min(sides), 0.5)
+
+    def test_nothing_reaches_past_the_picture(self):
+        for style in self.STYLES:
+            with self.subTest(style):
+                height = adapter._pattern_height(style, 512, 8)
+                for shape in adapter._pattern_layout(style, 1, 512, 8)[0]:
+                    for copy in adapter._pattern_wrap(shape, 512, 1, height):
+                        cut = adapter._pattern_clip(copy, 512, height)
+                        if cut:
+                            left, top, right, bottom = adapter._pattern_bounds(cut)
+                            # curves wholly inside keep their generous bounds
+                            self.assertTrue(left > -0.01 and top > -0.01 and right < 512.01 and bottom < height + 0.01)
+
+    def test_a_bad_palette_says_so(self):
+        self.assertEqual(self.make(colors=[])["data"]["code"], "provider.failed")
 
 
 if __name__ == "__main__":

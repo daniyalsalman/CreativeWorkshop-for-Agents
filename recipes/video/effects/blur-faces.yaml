@@ -1,0 +1,9 @@
+recipe: video.effects.blur-faces
+version: 1.0.0
+summary: Blur detected faces as they move. Review the result before sharing because detection can miss faces.
+inputs: { video: Video }
+outputs:
+  video: { type: Video, from: $hidden }
+steps:
+  faces:  { use: video.analyze.track-faces@1, in: $inputs.video, with: { rate: 15, confidence: 0.5 } }
+  hidden: { use: video.effects.hide-areas@1,  in: { video: $inputs.video, areas: $faces }, with: { style: blur, shape: oval } }

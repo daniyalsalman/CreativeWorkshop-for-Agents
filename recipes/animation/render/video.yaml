@@ -1,0 +1,8 @@
+recipe: animation.render.video
+version: 1.0.0
+summary: Render a Lottie animation (JSON or .lottie) to a smooth MP4 video on a white background.
+input: Animation
+output: Video
+steps:
+  - animation.render.frames@1: { fps: 30, background: "#ffffff" }
+  - video.frames.assemble@1: { fps: 30 }

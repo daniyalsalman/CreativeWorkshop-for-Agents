@@ -29,6 +29,12 @@ def _layout(inp, text, direction):
     buf.guess_segment_properties()
     if direction in ("ltr", "rtl"):
         buf.direction = direction
+    else:
+        kinds = {unicodedata.bidirectional(char) for char in text}
+        # The digits of a number read left to right in every script. Single Arabic digits in a row are read from the right.
+        row = "AN" in kinds and len(text.split()) > 1 and all(len(part) == 1 for part in text.split())
+        if not kinds & {"R", "AL"} and not row:
+            buf.direction = "ltr"
     hb.shape(font, buf)
     return font, buf
 

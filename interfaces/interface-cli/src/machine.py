@@ -23,11 +23,14 @@ HELP = """{b}cw{r} · CreativeWorkshop
   --explain        show which tool did each step, its version and license
   -o path          a named file is replaced. Recipes that make several files take a folder.
                     Generated names are numbered on conflicts.
+  --setting=value  for a value that begins with a dash; --port file.srt passes an extra input
   {b}add{r} <tool>       prepare a tool's environment ahead of time
 
 {d}examples{r}
   cw run image.adjust.invert photo.png
   cw run image.geometry.scale photo.png --factor 3 -o big.png
+  cw run video.subtitle.burn-in clip.mp4 --subtitle words.srt
+  cw run video.subtitle.generate clip.mp4 -o out/
   cw run recipes/image/effect/negative-glow.yaml photos/*.png -o out/
 """
 
@@ -141,7 +144,8 @@ class CLI:
                 for line in _recipe_lines(impl["steps"], c):
                     print(f"        {line}")
         short = b["id"].split(".", 1)[1]
-        example = {n: f"my-{n}.{self.registry.media_type(p['type'])['extensions'][0]}" for n, p in b["inputs"].items()
+        extension = lambda kind: (self.registry.media_type(kind) or {}).get("extensions") or ["bin"]
+        example = {n: f"my-{n}.{extension(p['type'])[0]}" for n, p in b["inputs"].items()
                    if not p.get("primary") and not p.get("optional")}
         example.update({n: r["default"] for n, r in b["settings"].items() if "default" in r})
         print(f"\n  {c['d']}in a chain:{c['r']}  - {short}{': ' + json.dumps(example) if example else ''}")
@@ -219,7 +223,7 @@ class CLI:
         with open(result["output"]["path"], encoding="utf-8") as f:
             props = json.load(f)
         if block["id"] == "media.metadata.read":
-            kind = props.pop("kind").capitalize()
+            kind = str(props.pop("kind", kind)).capitalize()
             props.pop("tags", None)
         c = self.c
         print(f"{c['b']}{os.path.basename(words[0])}{c['r']}  {c['cy']}{kind}{c['r']}")
@@ -336,23 +340,26 @@ def _parse(args, registry):
     words, options, settings, i = [], {}, {}, 0
     while i < len(args):
         arg = args[i]
+        inline = None
         if arg.startswith("--") and "=" in arg:
-            arg, value = arg.split("=", 1)
-            args = args[:i] + [arg, value] + args[i + 1:]
+            arg, inline = arg.split("=", 1)
         if arg == "--explain":
             options["explain"], i = True, i + 1
         elif arg in ("-o", "--output"):
-            path = args[i + 1] if i + 1 < len(args) else ""
+            path = inline if inline is not None else (args[i + 1] if i + 1 < len(args) else "")
             if not path or path in ("-o", "-h") or path.startswith("--"):
                 raise _error("cli.usage", f"{arg} needs a path",
                              f"add a path after {arg}. Use ./ for a literal filename like ./--explain")
-            options["output"], i = path, i + 2
-        elif arg.startswith("--") and (i + 1 == len(args) or args[i + 1] in ("--explain", "-o", "--output", "--in", "--out")):
-            raise _error("cli.usage", f"{arg} needs a value", f"add a value after {arg}")
-        elif arg in ("--in", "--out"):
-            options[arg[2:]], i = args[i + 1], i + 2
+            options["output"], i = path, i + (2 if inline is None else 1)
         elif arg.startswith("--"):
-            settings[arg[2:].replace("-", "_")], i = args[i + 1], i + 2
+            value = inline if inline is not None else (args[i + 1] if i + 1 < len(args) else "")
+            if inline is None and (i + 1 == len(args) or value in ("-o", "-h") or value.startswith("--")):
+                raise _error("cli.usage", f"{arg} needs a value", f"add a value after {arg}")
+            if arg in ("--in", "--out"):
+                options[arg[2:]] = value
+            else:
+                settings[arg[2:].replace("-", "_")] = value
+            i += 2 if inline is None else 1
         else:
             words.append(arg)
             i += 1

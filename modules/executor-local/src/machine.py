@@ -76,7 +76,9 @@ class Executor:
             except Exception as exc:  # try the next implementation
                 failures.append({"provider": impl["machine"], "error": getattr(exc, "error", {"message": str(exc)})})
                 if failures[-1]["error"].get("code") in ("runtime.crashed", "runtime.timeout"):
-                    self.sessions.pop(impl["machine"]).close()      # that process is gone; start a new one next time
+                    session = self.sessions.pop(impl["machine"], None)  # that process is gone; start a new one next time
+                    if session:
+                        session.close()
             finally:
                 shutil.rmtree(workspace, ignore_errors=True)
         last = failures[-1]["error"]

@@ -345,7 +345,7 @@ signature (`Image → Vector`), so placement never hides anything.
 | `Audio` | audio | WAV, FLAC |
 | `Vector` | vector | SVG |
 | `Mesh`, `Scene`, `PointCloud` | 3d | glTF, USD, PLY |
-| `Animation` | animation | Lottie JSON |
+| `Animation` | animation | Lottie JSON (checked only for inputs expecting Animation), `.lottie` |
 | `Rig` | animation | `.rig`: a zip of `rig.json` (bones, joints, layer to bone) plus one PNG per layer |
 | `Material` | material | MaterialX |
 | `Document` | document | PDF |

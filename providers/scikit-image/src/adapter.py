@@ -192,7 +192,8 @@ def analyze_compare(inp, s, out_dir):
         # compare what is visible: alpha itself, and colour weighted by it
         rgb1, rgb2 = (np.dstack([c, np.ones(c.shape[:2])]) if a is None else np.dstack([c * a[..., None], a])
                       for c, a in ((rgb1, alpha1), (rgb2, alpha2)))
-    if rgb2.shape[:2] != rgb1.shape[:2]:
+    same_size = rgb2.shape[:2] == rgb1.shape[:2]
+    if not same_size:
         rgb2 = transform.resize(rgb2, rgb1.shape[:2], anti_aliasing=True, preserve_range=True)
     mse = float(metrics.mean_squared_error(rgb1, rgb2))
     psnr = float(metrics.peak_signal_noise_ratio(rgb1, rgb2, data_range=1.0)) if mse > 0 else 100.0
@@ -204,7 +205,7 @@ def analyze_compare(inp, s, out_dir):
         "ssim": round(ssim, 6),
         "psnr_db": round(psnr, 4),
         "mse": round(mse, 8),
-        "identical": mse == 0.0,
+        "identical": same_size and mse == 0.0,
         "width": int(rgb1.shape[1]),
         "height": int(rgb1.shape[0]),
     }

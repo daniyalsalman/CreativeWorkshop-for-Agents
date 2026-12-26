@@ -1,4 +1,5 @@
 import csv
+import datetime
 import json
 import os
 import sys
@@ -218,6 +219,30 @@ class TestMarkitdownAdapter(unittest.TestCase):
         self.assertEqual(self.text(path, "md"), "| a | b |\n| --- | --- |\n| one two three | x\\|y\tz |\n")
         self.assertEqual(self.text(path, "txt"), "a\tb\none two three\tx|y z\n")
         self.assertEqual(json.loads(self.text(path, "json"))["rows"][0]["a"], "one\r\ntwo\rthree")      # JSON can hold it
+
+    def test_dates_have_a_time_only_where_the_sheet_shows_one(self):
+        midnight, morning = datetime.datetime(2026, 1, 2), datetime.datetime(2026, 1, 2, 9, 30)
+        cases = [("yyyy-mm-dd", midnight, "2026-01-02"), ("dd/mm/yyyy", midnight, "2026-01-02"), ("mmm-yy", midnight, "2026-01-02"),
+                 ("[$-409]d\\-mmm\\-yy;@", midnight, "2026-01-02"), ("yyyy-mm-dd h:mm", midnight, "2026-01-02 00:00:00"),
+                 ("yyyy-mm-dd h:mm", morning, "2026-01-02 09:30:00"), ("yyyy-mm-dd", morning, "2026-01-02 09:30:00"),
+                 ("h:mm", datetime.time(9, 30), "09:30:00"), ("0.00", 2.5, "2.5"), ("General", "2026-01-02 00:00:00", "2026-01-02 00:00:00")]
+        cases += [(shown, midnight, "2026-01-02") for shown in (
+            "mmm", "mmmm", "YYYY-MM-DD", "DD/MM/YYYY", "[White]yyyy-mm-dd", "[$-es-ES]dd/mm/yyyy", '[$-F800]dddd\\,\\ mmmm\\ dd\\,\\ yyyy',
+            'd" this day "mmm', 'yyyy"\u5e74"m"\u6708"d"\u65e5"', "m/d/yy;@")]
+        cases += [(shown, midnight, "2026-01-02 00:00:00") for shown in (
+            'yyyy "at;" hh:mm', "yyyy-MM-dd HH:mm", "DD.MM.YYYY HH:MM:SS", "m/d/yy h:mm", "yyyy-mm-dd AM/PM", "yyyy\\-mm\\-dd\\THH:MM",
+            'yyyy"\u5e74"m"\u6708"d"\u65e5" H"\u65f6"')]
+        book = openpyxl.Workbook()
+        for row, (number_format, value, _) in enumerate(cases, 1):
+            cell = book.active.cell(row, 2, value)      # the first column stays empty
+            cell.number_format = number_format
+        path = os.path.join(self.tmp.name, "dates.xlsx")
+        book.save(path)
+        with open(self.convert(path, "csv"), encoding="utf-8", newline="") as f:
+            self.assertEqual([row[1] for row in csv.reader(f)], [text for _, _, text in cases])
+        self.assertIn("|  | 2026-01-02 |", self.text(path, "md"))
+        copied = openpyxl.load_workbook(self.convert(path, "xlsx")).active
+        self.assertEqual([copied.cell(row, 2).value for row in range(1, len(cases) + 1)], [value for _, value, _ in cases])
 
     def test_reads_utf16_html_without_a_byte_order_mark(self):
         path = os.path.join(self.tmp.name, "wide.html")

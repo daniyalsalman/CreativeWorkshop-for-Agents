@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+from pathlib import Path
 import shutil
 import tempfile
 from contextlib import contextmanager
@@ -50,8 +51,10 @@ class Store:
                 outputs = json.load(f)
         except (FileNotFoundError, json.JSONDecodeError):
             return None
-        # a cache entry is only valid while every object it points to still exists
-        return outputs if all(os.path.exists(ref["path"]) for ref in outputs.values()) else None
+        # a cache entry is only valid while every object it points to still exists in our store
+        objects = Path(self.objects).resolve()
+        return outputs if all(Path(ref["path"]).resolve().is_relative_to(objects)
+                              and os.path.isfile(ref["path"]) for ref in outputs.values()) else None
 
     def cache_put(self, key, outputs):
         with _staged(self._cache_path(key)) as tmp, open(tmp, "w", encoding="utf-8") as f:

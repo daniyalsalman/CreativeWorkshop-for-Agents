@@ -10,5 +10,5 @@ settings:
   scale:            { type: integer, minimum: 1, maximum: 40, default: 8, description: "module pixel scale" }
   border:           { type: integer, minimum: 0, maximum: 20, default: 4, description: "quiet zone border width in modules" }
   dark:             { type: string, default: "#000000", description: "foreground module hex color" }
-  light:            { type: string, default: "#ffffff", description: "background hex color" }
+  light:            { type: string, default: "#ffffff", description: "background hex color, or transparent" }
 deterministic: true

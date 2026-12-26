@@ -16,17 +16,19 @@ _CACHE = None
 
 def _parse_hex(raw):
     s = str(raw).strip().lower()
-    m = re.fullmatch(r"#?([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})", s)
+    m = re.fullmatch(r"#?([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})", s)
     if m:
         h = m.group(1)
-        if len(h) == 3:
+        if len(h) < 6:
             h = "".join(c * 2 for c in h)
-        elif len(h) == 8:
-            h = h[:6]
         return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
-    m2 = re.fullmatch(r"rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)", s)
+    # Both CSS spellings: rgb(255, 102, 0) and rgb(255 102 0 / 50%). See-through colours are named by their solid colour.
+    number = r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)%?)"
+    m2 = (re.fullmatch(rf"rgba?\(\s*{number}\s*,\s*{number}\s*,\s*{number}\s*(?:,\s*{number}\s*)?\)", s)
+          or re.fullmatch(rf"rgba?\(\s*{number}\s+{number}\s+{number}\s*(?:/\s*{number}\s*)?\)", s))
     if m2:
-        return tuple(max(0, min(255, int(m2.group(i)))) for i in (1, 2, 3))
+        values = [float(v[:-1]) * 255 / 100 if v.endswith("%") else float(v) for v in m2.group(1, 2, 3)]
+        return tuple(math.floor(max(0.0, min(255.0, v)) + 0.5) for v in values)
     raise ValueError(f"unsupported colour format {raw!r}; use hex like #ff6600 or rgb(255, 102, 0)")
 
 

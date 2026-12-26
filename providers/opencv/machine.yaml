@@ -31,7 +31,7 @@ bindings:
   - video.analyze.track-faces@1
   - video.generate.blocking@1
 
-version: 0.1.0
+version: 0.1.1
 status: experimental
 license: Apache-2.0
 maintainers: []

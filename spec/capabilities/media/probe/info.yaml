@@ -1,0 +1,9 @@
+capability: media.probe.info
+version: 1.0.0
+summary: Report the technical info of a video, audio or image file as JSON - size, duration, codecs, frame rate, bit depth, HDR, and every audio and subtitle track.
+inputs:
+  file: { type: Any, primary: true }
+outputs:
+  info: { type: Data, primary: true }
+settings: {}
+deterministic: true

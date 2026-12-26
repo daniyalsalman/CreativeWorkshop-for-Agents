@@ -1,0 +1,65 @@
+name: publish to MCP Registry
+
+# Lists a release on the official MCP Registry (registry.modelcontextprotocol.io).
+# Run it by hand from the Actions tab, on main, after the release workflow has published the tag.
+# It sends the server.json attached to that release. GitHub proves the repository belongs to
+# imagine-art, so no token or secret is needed. A version can be published only once.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to list, such as v0.1.0
+        required: true
+        default: v0.1.0
+
+permissions:
+  contents: read
+
+env:
+  MCP_PUBLISHER_VERSION: v1.8.41
+
+jobs:
+  publish:
+    if: github.repository == 'imagine-art/CreativeWorkshop-for-Agents' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Download and verify mcp-publisher
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          archive=mcp-publisher_linux_amd64.tar.gz
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/$MCP_PUBLISHER_VERSION"
+          curl -fsSL --retry 3 -O "$base_url/$archive"
+          curl -fsSL --retry 3 -O "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/$MCP_PUBLISHER_VERSION" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+      - name: Get the release and check its listing file
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern server.json --pattern creative-workshop.mcpb
+          sha256=$(sha256sum creative-workshop.mcpb | cut -d' ' -f1)
+          jq -e --arg version "${TAG#v}" --arg sha256 "$sha256" \
+            '.version == $version and .packages[0].fileSha256 == $sha256' server.json >/dev/null || {
+            echo "::error::server.json does not match $TAG or its bundle"
+            exit 1
+          }
+          "$RUNNER_TEMP/mcp-publisher" validate server.json
+      - name: Sign in to the Registry
+        run: |
+          "$RUNNER_TEMP/mcp-publisher" login github-oidc
+      - name: Publish
+        run: |
+          "$RUNNER_TEMP/mcp-publisher" publish --skip-existing server.json

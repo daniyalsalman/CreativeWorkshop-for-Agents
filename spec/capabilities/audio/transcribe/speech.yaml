@@ -1,0 +1,10 @@
+capability: audio.transcribe.speech
+version: 1.0.0
+summary: Turn speech to text as JSON with sentences, words, times and confidence (100 languages).
+inputs:
+  audio: { type: Audio, primary: true }
+outputs:
+  transcript: { type: Data, primary: true }
+settings:
+  language: { type: string, default: auto, description: "spoken language as a code such as en, ur or es; auto detects it" }
+deterministic: true

@@ -1,0 +1,27 @@
+capability: document.pdf.compare
+version: 1.0.0
+summary: Compare two PDFs page by page and highlight visual changes in a PDF report.
+inputs:
+  document: { type: Document, primary: true }
+  revised: { type: Document }
+outputs:
+  document: { type: Document, primary: true }
+settings:
+  pages:
+    type: string
+    enum: [all, changed]
+    default: all
+    description: Include every page or only pages with changes. An identical pair gets a summary.
+  tolerance:
+    type: integer
+    minimum: 0
+    maximum: 255
+    default: 0
+    description: Ignore differences up to this amount in each colour channel, from 0 to 255.
+  dpi:
+    type: integer
+    minimum: 72
+    maximum: 300
+    default: 144
+    description: Resolution for comparing the visible pages. Higher values reveal finer details.
+deterministic: true

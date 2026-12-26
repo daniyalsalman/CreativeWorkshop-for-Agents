@@ -10,6 +10,7 @@ Reads three kinds of files and nothing else:
 """
 import difflib
 import glob
+import json
 import math
 import os
 import re
@@ -28,6 +29,7 @@ KINDS = set("image photo picture video movie footage clip audio sound pdf docume
 # Everyday words -> the words contracts use. Phrases first.
 MEANS = {
     "black and white": "grayscale", "cut out": "background remove", "remove bg": "background remove",
+    "remove exif": "metadata strip", "remove location": "metadata strip", "strip location": "metadata strip",
     "remove noise": "denoise", "speed up": "speed", "slow down": "speed", "file size": "compress shrink", "color blind": "simulate cvd",
     "smaller": "resize compress shrink", "shrink": "compress", "reduce": "compress", "bigger": "scale resize",
     "vertical": "reframe vertical", "portrait": "reframe vertical", "caption": "subtitle", "subs": "subtitle",
@@ -77,8 +79,12 @@ class Registry:
     def media_type(self, name):
         return self.types.get(name)
 
-    def type_for_file(self, path):
+    def type_for_file(self, path, expected=None):
         ext = os.path.splitext(path)[1].lstrip(".").lower()
+        # JSON is ordinary Data unless a specific input opts into content recognition.
+        required = self.types.get(expected, {}).get("json_keys")
+        if ext == "json" and required and _json_keys(path).issuperset(required):
+            return expected
         for name, spec in self.types.items():
             if ext in spec.get("extensions", []):
                 return name
@@ -126,7 +132,7 @@ class Registry:
             extensions = self.types.get(takes, {}).get("extensions", [])
             makes = _formats(b) | set(_words(b["summary"]))     # some make one fixed format: "into a crisp PNG"
             made = self.types.get(_primary(b["outputs"])[1], {}).get("extensions", [])
-            converts = source in extensions and target in made and target in makes
+            converts = _converts(b, source, target, extensions, made, makes)
             hits = scores.get(b["id"], [])
             if not converts and not (only_kinds and hits) and b["id"] not in on_topic:
                 continue
@@ -139,6 +145,9 @@ class Registry:
             plain = (0, "convert" not in b["id"].split("."), b["level"]) if converts else (1,)
             found.append((plain, -score, b["level"], b["id"], b))
         found.sort(key=lambda f: f[:4])
+        known = {f for spec in self.types.values() for f in spec.get("extensions", [])}
+        if source in known and target in known and not any(f[0][0] == 0 for f in found):
+            return []                               # a named format conversion nobody actually implements
         best = min((f[1] for f in found), default=0)
         return [f[-1] for f in found if only_kinds or f[0][0] == 0 or f[1] <= best * KEEP]
 
@@ -313,14 +322,36 @@ def _request(text):
     return groups
 
 
+ALIASES = {"jpg": "jpeg", "tif": "tiff", "word": "docx"}
+
+
 def _conversion(text):
     """("png", "jpeg") for "PNG to JPG" and "convert PNG into JPG", else nothing."""
-    match = re.fullmatch(r"(?:convert )?(\w+) (?:to|into) (\w+)", text.strip().lower())
-    return (match[1], {"jpg": "jpeg", "tif": "tiff"}.get(match[2], match[2])) if match else (None, None)
+    match = re.fullmatch(r"(?:(?:convert|turn) )?(?:an? )?(\w+) (?:to|into) (?:an? )?(\w+)", text.strip().lower())
+    return (ALIASES.get(match[1], match[1]), ALIASES.get(match[2], match[2])) if match else (None, None)
 
 
 def _formats(b):
-    return {{"jpg": "jpeg", "tif": "tiff"}.get(f, f) for f in map(str, b["settings"].get("format", {}).get("enum", []))}
+    return {ALIASES.get(f, f) for key in ("format", "to")
+            for f in map(str, b["settings"].get(key, {}).get("enum", []))}
+
+
+def _converts(b, source, target, extensions, made, makes):
+    """Whether a block really turns `source` into `target`, honouring a direction written in its name."""
+    if source not in extensions:
+        # "video to GIF" names the input type. Prefer an explicit GIF encoder over a preview.
+        return source == _primary(b["inputs"])[1].lower() and target in _formats(b)
+    # An explicit target may be outside the primary type, e.g. a spreadsheet exported as JSON.
+    if target in _formats(b):
+        return True
+    if target not in made or target not in makes:
+        return False
+    named = re.search(r"(\w+)-to-(\w+)", b["id"].split(".")[-1])
+    if named:
+        return (ALIASES.get(named[1], named[1]), ALIASES.get(named[2], named[2])) == (source, target)
+    # When both formats belong to the same media type (e.g. docx and pdf are both Documents),
+    # only an explicit output format setting proves which way the block converts.
+    return source not in made and not _formats(b)
 
 
 def _fits(b, input_type, output_type):
@@ -352,6 +383,16 @@ def _primary(ports):
             return name, port["type"]
     name = next(iter(ports))
     return name, ports[name]["type"]
+
+
+def _json_keys(path):
+    """The top-level keys of a JSON file: none if it holds something else, cannot be read, or is yet to be written."""
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            content = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return set()
+    return set(content) if isinstance(content, dict) else set()
 
 
 def _load(path):

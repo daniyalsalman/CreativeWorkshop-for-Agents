@@ -34,7 +34,7 @@ PROVIDER = "pillow"
 def _open(ref, *, require_single_frame=False):
     with Image.open(ref["path"]) as im:
         if require_single_frame and getattr(im, "n_frames", 1) > 1:
-            raise ValueError("Format conversion requires a single-frame image to avoid losing pages or frames")
+            raise ValueError("This operation requires a single-frame image to avoid losing pages or frames")
         fmt = im.format
         info = dict(im.info)
         im.load()
@@ -179,7 +179,12 @@ def resize(image, s):
 
 
 def rotate(image, s):
-    return image.rotate(s["degrees"], resample=Image.Resampling.BICUBIC, expand=s["expand"])
+    # Pillow's bicubic rotation samples 16-bit modes as individual bytes.
+    gray16 = image.mode.startswith("I;16")
+    if gray16:
+        image = image.convert("I")
+    result = image.rotate(s["degrees"], resample=Image.Resampling.BICUBIC, expand=s["expand"])
+    return result.convert("I;16") if gray16 else result
 
 
 GRAVITY = {
@@ -1447,7 +1452,8 @@ def invoke(params):
 
     if capability not in IMAGE_TO_IMAGE and capability not in SPECIAL:
         raise LookupError(capability)
-    image = _open(params["inputs"]["image"], require_single_frame=capability == "image.format.convert")
+    single_frame = capability == "image.format.convert" or capability.startswith("image.geometry.")
+    image = _open(params["inputs"]["image"], require_single_frame=single_frame)
     source_format = (image.format or "").lower()
     # The outputs carry no orientation tag, so turn the pixels the way viewers show them.
     image = ImageOps.exif_transpose(image)

@@ -1,7 +1,7 @@
 machine: coloraide
 kind: provider
 implements: provider-protocol@1
-summary: Pure-Python colour library for colour-space conversion, palettes and accessibility.
+summary: Pure-Python colour library for colour-space conversion, palettes, patterns and accessibility.
 upstream:
   repo: https://github.com/facelessuser/coloraide
   package: pypi:coloraide
@@ -24,7 +24,8 @@ bindings:
   - color.palette.scale@1
   - color.palette.swatches@1
   - color.palette.export-tokens@1
-version: 0.2.1
+  - color.generate.pattern@1
+version: 0.3.0
 status: experimental
 license: Apache-2.0
 maintainers: []

@@ -8,15 +8,15 @@ license: BSD-2-Clause
 forms:
 - cli
 - library
-integration: cli
-install: brew install media-info
+integration: library
+install: pip install pymediainfo
 activity:
   stars: 2102
   last_push: '2026-12-17'
   latest_release: v26.12
   archived: false
-status: triaged
-could_add:
+status: integrated
+selected_for:
 - media.probe.info
-notes: 'document-media-color: More detailed audio/video stream info than ExifTool; FFprobe likely covers
-  this in the video domain.'
+notes: 'document-media-color: More detailed audio/video stream info than ExifTool, and wheels bundle
+  the library for every platform.'

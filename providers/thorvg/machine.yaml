@@ -1,0 +1,32 @@
+machine: thorvg
+kind: provider
+implements: provider-protocol@1
+summary: Lottie animation renderer (ThorVG) that draws every frame at any size.
+
+upstream:
+  repo: https://github.com/thorvg/thorvg
+  package: pypi:thorvg-python
+  version: "1.1.4"
+  license: MIT
+  forms: [library, cli]
+  also:
+    - repo: https://github.com/laggykiller/thorvg-python
+      license: LGPL-2.1
+      version: "1.1.4"
+integration: library
+
+runtime:
+  type: venv
+  python: "3.12"
+  requirements: requirements.txt
+  network: none
+entry: src/adapter.py
+fusable: false
+
+bindings:
+  - animation.render.frames@1
+
+version: 0.1.0
+status: experimental
+license: Apache-2.0
+maintainers: []

@@ -1,0 +1,8 @@
+recipe: color.generate.wallpaper
+version: 1.0.0
+summary: Turn a colour palette into a large PNG background with a repeating wave pattern.
+input: Palette
+output: Image
+steps:
+  - color.generate.pattern@1: { style: waves, repeat: 2, size: 1024 }
+  - vector.render.raster@1:    { width: 2048 }

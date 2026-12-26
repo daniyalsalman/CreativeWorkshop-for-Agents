@@ -20,7 +20,7 @@ class Router:
                              "fix: drop the pin, or pin one of: "
                              + ", ".join(i.get("machine", "recipe") for i in impls))
             return pinned
-        impls.sort(key=lambda i: (0 if i["kind"] == "provider" else 1, STATUS_RANK.get(i.get("status"), 5)))
+        impls = sorted(impls, key=lambda i: (0 if i["kind"] == "provider" else 1, STATUS_RANK.get(i.get("status"), 5)))
         if not impls:
             raise _error("router.no-implementation", f"nothing implements {block['id']} yet",
                          f"add a provider with a binding for {block['id']}@1, or a recipe")

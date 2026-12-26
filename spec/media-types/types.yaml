@@ -68,6 +68,11 @@ types:
     home: animation       # a 2D character rig: rig.json (bones, joints, layer to bone) plus one PNG per layer, zipped
     interchange: [rig]
     extensions: [rig]
+  Animation:
+    home: animation       # a Lottie animation
+    interchange: [json]
+    extensions: [lottie]
+    json_keys: [layers, fr, ip, op]     # only inspect JSON for inputs expecting Animation
   HostBundle:
     home: null            # a ready-to-run script plus assets for an app the person already has; props.host names it
     interchange: [zip]

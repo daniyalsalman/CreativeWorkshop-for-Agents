@@ -1,5 +1,6 @@
 """markitdown provider: extract structured Markdown and convert spreadsheets/office formats offline."""
 import csv
+import datetime
 import io
 import json
 import os
@@ -8,6 +9,7 @@ import sys
 
 import openpyxl
 from markitdown import MarkItDown, StreamInfo
+from openpyxl.styles.numbers import STRIP_RE
 
 _MD = None
 
@@ -40,10 +42,27 @@ def _sheet_markdown(name, rows):
     return f"## {name}\n\n{_rows_to_markdown(rows)}"
 
 
+def _shows_only_a_date(number_format):
+    """openpyxl's own check takes HH for part of a date, and YYYY for no date at all."""
+    codes = re.sub(r"\\.|_.", "", STRIP_RE.sub("", number_format).split(";")[0]).lower()
+    return bool(re.search("[dmy]", codes)) and not re.search(r"[hs]|am/pm|a/p|\[m", codes)
+
+
+def _cell_value(cell):
+    """Excel has no plain dates, only midnights. Leave out the time where the sheet does not show one."""
+    value = cell.value
+    if type(value) is datetime.datetime and value.time() == datetime.time():
+        try:
+            return value.date() if _shows_only_a_date(cell.number_format) else value
+        except IndexError:      # the file refers to a format it does not define
+            pass
+    return value
+
+
 def _sheet_rows(ws):
     # The stored sheet size can be stale, and read-only mode would cut the data to it.
     ws.reset_dimensions()
-    rows = list(ws.iter_rows(values_only=True))
+    rows = [[_cell_value(cell) for cell in row] for row in ws.iter_rows()]
     width = max((len(r) for r in rows), default=0)
     return [list(r) + [None] * (width - len(r)) for r in rows]
 

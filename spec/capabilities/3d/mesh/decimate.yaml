@@ -1,0 +1,38 @@
+capability: 3d.mesh.decimate
+version: 1.0.0
+summary: Reduce the triangle count of a 3D mesh while keeping its shape and vertex colours.
+inputs:
+  mesh:
+    type: Mesh
+    primary: true
+outputs:
+  mesh:
+    type: Mesh
+    primary: true
+settings:
+  keep:
+    type: number
+    minimum: 0.01
+    maximum: 1
+    default: 0.5
+    description: share of the triangles to keep
+  keep_borders:
+    type: boolean
+    default: true
+    description: keep open borders where they are (may limit reduction on open meshes)
+  faces:
+    type: integer
+    minimum: 0
+    maximum: 10000000
+    default: 0
+    description: target number of triangles, used instead of keep when above 0 (smallest target is 4)
+  format:
+    type: string
+    enum:
+    - glb
+    - obj
+    - stl
+    - ply
+    default: glb
+    description: output 3D mesh format
+deterministic: true

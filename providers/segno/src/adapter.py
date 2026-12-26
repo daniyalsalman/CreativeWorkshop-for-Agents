@@ -18,6 +18,8 @@ def generate_qr(inp, s, out_dir):
     border = int(s.get("border", 4))
     dark = str(s.get("dark", "#000000"))
     light = str(s.get("light", "#ffffff"))
+    if light.strip().lower() in ("transparent", "none"):
+        light = None                    # draw no background at all
     qr = segno.make_qr(payload, error=err)
     out = os.path.join(out_dir, "qr.svg")
     qr.save(out, scale=scale, border=border, dark=dark, light=light)

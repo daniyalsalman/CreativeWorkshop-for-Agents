@@ -117,7 +117,7 @@ class Pipeline:
         context = (constraints, stack, depth, where, steps)
         if isinstance(recipe["steps"], dict):
             return steps, self._link_graph(recipe, source or ("input",), context)
-        current, wire = recipe["input"], source or ("input",)
+        current, wire, made = recipe["input"], source or ("input",), {}
         for number, item in enumerate(recipe.get("steps") or [], start=1):
             name, settings = _parse_step(item, f"{where} › step {number}")
             here = f"{where} › step {number} ({name.partition('@')[0]})"
@@ -165,7 +165,8 @@ class Pipeline:
         for port in [p for p in block["inputs"] if p != in_port and p in settings]:
             settings = dict(settings)
             path = str(settings.pop(port))
-            wires[port] = (("file", path), self.registry.type_for_file(path) or "Any")
+            kind = self.registry.type_for_file(path, block["inputs"][port]["type"]) or "Any"
+            wires[port] = (("file", path, kind), kind)
         self._check_wires(block, in_port, wires, here)
         settings = _validate(block, settings, here)
         impls = self.router.choose(block, constraints)
@@ -238,7 +239,7 @@ class Pipeline:
                     path = locate(wire[1])
                     if not os.path.isfile(path):
                         raise _error("input.not-found", f"no file at {path}", f"check {port}", step["where"])
-                    step["wires"][port] = ("ref", self.store.put(path, self.registry.type_for_file(path) or "Any"))
+                    step["wires"][port] = ("ref", self.store.put(path, wire[2]))
             step["display_settings"] = step["settings"].copy()
             for name, value in step["settings"].items():
                 if not isinstance(value, str) or not value.strip():
@@ -271,7 +272,7 @@ class Pipeline:
                          f"add a file: cw run {recipe['name']} photo.png")
         refs = []
         for path in files:
-            kind = self.registry.type_for_file(path)
+            kind = self.registry.type_for_file(path, wanted)
             if not os.path.isfile(path):
                 raise _error("input.not-found", f"no file at {path}", "check the path")
             if wanted != "Any" and kind != wanted:

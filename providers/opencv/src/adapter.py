@@ -64,7 +64,7 @@ def look(path, rate, confidence):
     return [s for s in seen if s[1] is not None], size, last + 1 / fps
 
 
-def join(seen, size):
+def join(seen, size, minimum=SHORTEST):
     """Tracks: each new box goes to the nearest recent face of about the same size, where it was or was heading."""
     def middle(box):
         return (box[1] + box[3] / 2) * size[0], (box[2] + box[4] / 2) * size[1]
@@ -90,18 +90,25 @@ def join(seen, size):
                 used_tracks.add(t)
                 used_boxes.add(b)
         tracks += [[(now, *box)] for b, box in enumerate(boxes) if b not in used_boxes]
-    return [t for t in tracks if len(t) >= SHORTEST]
+    return [t for t in tracks if len(t) >= minimum]
 
 
 def track_faces(path, settings, out_dir):
     rate = float(settings.get("rate", 8))
     seen, size, duration = look(path, rate, float(settings.get("confidence", 0.7)))
-    faces = [{"id": n, "from": round(t[0][0], 3), "to": round(t[-1][0], 3),
-              "boxes": [[round(v, 4) for v in box] for box in t]} for n, t in enumerate(join(seen, size), 1)]
+    tracks = join(seen, size, minimum=1)
+    # A glimpse is too brief to guide a camera, but it still needs to be hidden in a privacy edit.
+    def describe(track):
+        return {"from": round(track[0][0], 3), "to": round(track[-1][0], 3),
+                "boxes": [[round(v, 4) for v in box] for box in track]}
+
+    steady = (track for track in tracks if len(track) >= SHORTEST)
+    faces = [{"id": n, **describe(track)} for n, track in enumerate(steady, 1)]
+    brief = [describe(track) for track in tracks if len(track) < SHORTEST]
     out = os.path.join(out_dir, "faces.json")
     with open(out, "w", encoding="utf-8") as f:
         json.dump({"width": size[0], "height": size[1], "duration": round(duration, 3), "count": len(faces),
-                   "box": ["time", "x", "y", "width", "height"], "faces": faces}, f)
+                   "box": ["time", "x", "y", "width", "height"], "faces": faces, "brief": brief}, f)
     return {"faces": {"path": out, "format": "json", "props": {"count": len(faces)}}}
 
 

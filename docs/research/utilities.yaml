@@ -813,6 +813,15 @@ utilities:
   composed_of: null
   how: Color('#ff6600').convert('oklch').to_string(); .fit('srgb')
   confidence: high
+- id: color.generate.pattern
+  summary: Generate a seamless SVG background pattern from the colours of a palette.
+  input: Palette
+  output: Vector
+  priority: P2
+  implementation: github.com/facelessuser/coloraide
+  composed_of: null
+  how: Generate seeded shapes with wrapped edges and palette colours.
+  confidence: high
 - id: color.lut.convert
   summary: Convert LUTs between formats (.cube, .3dl, .spi1d/.spi3d, .csp) and resample sizes.
   input: LUT
@@ -2348,15 +2357,6 @@ utilities:
   composed_of: null
   how: inkscape in.pdf|in.eps|in.emf --export-plain-svg -o out.svg (EPS needs Ghostscript)
   confidence: medium
-- id: vector.generate.pattern
-  summary: Generate seamless SVG patterns and decorative shapes (geometric, low-poly, blobs) from a seed.
-  input: Data
-  output: Vector
-  priority: P2
-  implementation: null
-  composed_of: null
-  how: ''
-  confidence: low
 - id: vector.path.boolean
   summary: Union, difference, intersection, exclusion or division of shapes.
   input: Vector

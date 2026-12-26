@@ -235,6 +235,16 @@ class ScikitImageTests(unittest.TestCase):
                 props = self.invoke("image.analyze.compare@1", path=path)["result"]["outputs"]["report"]["props"]
                 self.assertEqual((props["ssim"], props["identical"]), (1.0, True))
 
+    def test_pictures_of_different_sizes_are_not_identical(self):
+        paths = [os.path.join(self.tmp, f"{name}.png") for name in ("small", "large", "copy")]
+        for path, size in zip(paths, ((10, 10), (100, 40), (10, 10))):
+            Image.new("RGB", size, "white").save(path)
+        for reference, identical in ((paths[1], False), (paths[2], True)):
+            report = self.invoke("image.analyze.compare@1", {"reference": reference}, paths[0])["result"]["outputs"]["report"]
+            with open(report["path"], encoding="utf-8") as f:
+                self.assertIs(json.load(f)["identical"], identical)
+            self.assertEqual((report["props"]["identical"], report["props"]["ssim"]), (identical, 1.0))
+
 
 if __name__ == "__main__":
     unittest.main()

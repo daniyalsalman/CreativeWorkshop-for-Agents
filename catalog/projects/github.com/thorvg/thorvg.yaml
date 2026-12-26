@@ -15,7 +15,7 @@ activity:
   last_push: '2026-12-18'
   latest_release: v1.1.4
   archived: false
-status: triaged
+status: integrated
 selected_for:
 - animation.render.frames
 - animation.render.video
@@ -23,4 +23,4 @@ could_add:
 - vector.render.png
 notes: '3d-animation: Fast permissive Lottie renderer with high spec conformance; same engine as LottieFiles
   dotLottie players'
-risks: MP4/WebM needs FFmpeg for encoding
+risks: Leaves out pictures and letters it cannot find without an error, so the adapter checks for them first

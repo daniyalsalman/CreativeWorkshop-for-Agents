@@ -1,0 +1,12 @@
+capability: animation.render.frames
+version: 1.0.0
+summary: Render a Lottie animation (JSON or .lottie) to numbered PNG frames in a ZIP archive, at any size and frame rate.
+inputs:
+  animation: { type: Animation, primary: true }
+outputs:
+  frames: { type: Archive, primary: true }
+settings:
+  fps:        { type: number, minimum: 1.0, maximum: 60.0, default: 30.0, description: "frames for each second of the animation; its speed stays the same" }
+  width:      { type: integer, minimum: 0, maximum: 4096, default: 0, description: "width in pixels, with the height to match (0 keeps the animation's own size)" }
+  background: { type: string, default: "transparent", description: "background hex colour or transparent" }
+deterministic: true

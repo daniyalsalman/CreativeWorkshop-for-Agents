@@ -11,8 +11,11 @@ import tempfile
 import unittest
 from unittest import mock
 
+import yaml
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "assembly"))
+import compose as compose_mod  # noqa: E402
 from compose import compose  # noqa: E402
 
 ASSEMBLY = os.path.join(ROOT, "assembly", "mcp.yaml")
@@ -27,6 +30,16 @@ class Protocol(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.mcp = compose(ASSEMBLY)["interface"]
+
+    def test_argument_checker_accepts_numbers_and_rejects_booleans(self):
+        mod = compose_mod._load(os.path.join(ROOT, "interfaces", "interface-mcp"),
+                                {"machine": "interface-mcp", "entry": "src/machine.py"})
+        schema = mod._obj({"ratio": {"type": "number", "minimum": 0, "maximum": 10}})
+        mod._check({"ratio": 2.5}, schema)
+        mod._check({"ratio": 2}, mod._obj({"ratio": {"type": "integer", "minimum": 0}}))
+        for bad in (True, -1, 11, "2.5"):
+            with self.subTest(bad=bad), self.assertRaises(mod.ToolError):
+                mod._check({"ratio": bad}, schema)
 
     def test_registration_does_not_wait_for_the_catalog(self):
         catalog = os.path.join(ROOT, "spec", "media-types", "types.yaml")
@@ -99,6 +112,37 @@ class Tools(unittest.TestCase):
     def call(self, name, **arguments):
         reply = self.mcp.handle(request(1, "tools/call", {"name": name, "arguments": arguments}))["result"]
         return reply["structuredContent"], reply["isError"]
+
+    def test_describe_handles_a_required_input_without_file_extensions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(os.path.join(folder, "test"))
+            with open(os.path.join(folder, "test", "bundle.yaml"), "w", encoding="utf-8") as f:
+                f.write("recipe: test.bundle\nversion: 1.0.0\n"
+                        "inputs: { bundle: HostBundle, extra: HostBundle }\n"
+                        "outputs: { bundle: { type: HostBundle, from: $inputs.bundle } }\n"
+                        "steps:\n  scrub: { use: media.metadata.strip, in: $inputs.extra }\n")
+            with open(ASSEMBLY, encoding="utf-8") as f:
+                assembly = yaml.safe_load(f)
+            assembly["paths"]["recipes_dir"] = folder
+            fd, path = tempfile.mkstemp(suffix=".yaml")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    yaml.safe_dump(assembly, f)
+                data = compose(path)["interface"].describe("test.bundle")
+            finally:
+                os.remove(path)
+            self.assertIn("my-extra.bin", data["in_a_chain"])
+
+    def test_inspect_tolerates_properties_without_a_kind(self):
+        with tempfile.TemporaryDirectory() as folder:
+            props = os.path.join(folder, "props.json")
+            with open(props, "w", encoding="utf-8") as f:
+                json.dump({"width": 640, "height": 480}, f)
+            with mock.patch.object(self.mcp.pipeline, "run", return_value=[{"output": {"path": props}}]):
+                data, error = self.call("inspect", file="photo.png")
+            self.assertFalse(error)
+            self.assertEqual(data["type"], "Image")
+            self.assertEqual(data["properties"], {"width": 640, "height": 480})
 
     def test_search_by_words_and_by_type(self):
         data, error = self.call("search", query="blur")

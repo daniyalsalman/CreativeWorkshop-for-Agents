@@ -22,7 +22,6 @@ selected_for:
 - media.metadata.strip
 - media.metadata.write
 - media.probe.file-type
-- media.probe.info
 could_add:
 - image.color.assign-profile
 - media.metadata.copy

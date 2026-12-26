@@ -19,27 +19,42 @@ FIRST = {
     "merge pdfs": "document.pdf.merge",
     "combine pdf files": "document.pdf.merge",
     "make video vertical": ("video.transform.reframe", "video.transform.reframe-smart", "video.social.vertical-reel"),
+    "blur faces in a video": "video.effects.blur-faces",
     "caption my video": ("video.subtitle.burn-in", "video.subtitle.add-track", "video.social.post-kit"),
+    "generate subtitles from a video": "video.subtitle.generate",
     "remove background": "image.background.remove",
     "remove the background from this photo": "image.background.remove",
     "photo to svg": ("image.vectorize.trace", "image.logo.from-photo"),
     "compress pdf": ("document.pdf.compress", "document.pdf.web-ready"),
+    "video to gif": "video.format.to-animation",
+    "GIF preview from video": "video.preview.keyframes-gif",
     "turn a video into a GIF": ("video.format.to-animation", "video.social.clip-to-gif"),
     "extract text from PDF": "document.extract.text",
+    "what codec is this video": "media.probe.info",
+    "show media info": "media.probe.info",
     "trim video": "video.timeline.trim",
     "remove noise from audio": "audio.restore.denoise",
-    "transcribe audio": "audio.transcribe.subtitles",
+    "transcribe audio": ("audio.transcribe.speech", "audio.transcribe.subtitles"),
+    "speech to text": "audio.transcribe.speech",
+    "plain text transcript": "audio.transcribe.text",
+    "what language is spoken": "audio.transcribe.detect-language",
+    "write subtitles from speech": "audio.transcribe.subtitles",
     "pdf to word": "document.convert.pdf-to-docx",
     "unlock pdf": "document.pdf.decrypt",
     "sign a pdf": "document.sign.apply",
+    "remove exif from photo": "media.metadata.strip",
+    "strip location from video": "media.metadata.strip",
     "remove gps from photo": ("media.metadata.strip", "image.privacy.clean-share"),
+    "lottie to mp4": "animation.render.video",
+    "export lottie frames": "animation.render.frames",
     "rig a character": ("animation.character.rig-after-effects", "animation.rig-2d.from-layers"),
     "fix stl for printing": ("3d.print.ready-mesh", "3d.mesh.repair"),
     "crop image": "image.geometry.crop",
     "black and white photo": ("image.adjust.grayscale", "image.adjust.threshold"),
     "image.filter.blur": "image.filter.blur",
+    "seamless background pattern": "color.generate.pattern",
 }
-NOT_BUILT = ("upscale image", "separate vocals", "translate a pdf")
+NOT_BUILT = ("upscale image", "separate vocals", "translate a pdf", "convert docx to pdf")
 
 
 class Search(unittest.TestCase):
@@ -59,6 +74,15 @@ class Search(unittest.TestCase):
         for query in NOT_BUILT:
             with self.subTest(query=query):
                 self.assertEqual(self.ids(query), [])
+
+    def test_spreadsheet_conversions_use_the_office_converter(self):
+        for query in ("csv to xlsx", "xlsx to csv", "xlsx to json", "xlsx to txt"):
+            with self.subTest(query=query):
+                self.assertEqual(self.ids(query)[:1], ["document.convert.office-format"])
+
+    def test_a_reverse_conversion_is_not_disguised_as_a_converter(self):
+        self.assertEqual(self.ids("convert docx to pdf"), [])
+        self.assertEqual(self.ids("pdf to word")[0], "document.convert.pdf-to-docx")
 
     def test_a_small_typo_is_forgiven_but_another_word_is_not(self):
         self.assertEqual(self.ids("reszie image")[0], "image.geometry.resize")

@@ -55,6 +55,32 @@ class ColorNamesTests(unittest.TestCase):
     def test_perceptual_match_outside_nearest_rgb_colors(self):
         self.assertEqual(self.lookup("#2988ba")["closest_hex"], "#0087bd")
 
+    def test_hex_and_rgb_spellings_of_a_colour_are_read(self):
+        for color in ("#ff6600", "ff6600", "#F60", "#f60f", "#ff660080", " rgb(255,102,0) ", "rgb(255 102 0)", "RGB(255, 102, 0)",
+                      "rgba(255, 102, 0, 0.5)", "rgb(255 102 0 / 50%)", "rgb(100%, 40%, 0%)", "rgb(100% 40% 0%)",
+                      "rgb(254.6, 101.5, .2)", "rgb(300, 102, -20)"):
+            with self.subTest(color=color):
+                self.assertEqual(self.lookup(color)["hex"], "#ff6600")
+
+    def test_channels_are_rounded_and_limited(self):
+        for color, code in (("rgb(50%, 50%, 50%)", "#808080"), ("rgb(90% 10% 0%)", "#e61a00"), ("rgb(120%, -5%, 0%)", "#ff0000"),
+                            (f"rgb({'9' * 400}, 0, 0)", "#ff0000")):
+            with self.subTest(color=color[:30]):
+                self.assertEqual(self.lookup(color)["hex"], code)
+
+    def test_unreadable_colours_are_an_error(self):
+        path = os.path.join(self.tmp, "c.json")
+        for color in ("", "#ff660", "rgb()", "rgb(255, 102)", "rgb(255, 102 0)", "rgb(255 102 0, 1)", "rgb(a, b, c)",
+                      "rgb(1, 2, 3, 4, 5)", "rgb(255102 0)", "rgb(nan, 0, 0)", "hello", "rgb(" + "1" * 20000,
+                      "rgb(" + " ".join(["1" * 200] * 3) + "x"):
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(color, f)
+            reply = self.call({"method": "invoke", "params": {
+                "capability": "color.convert.name@1", "settings": {}, "inputs": {"color": {"path": path}},
+                "output_dir": self.tmp}})[0]
+            with self.subTest(color=color):
+                self.assertIn("unsupported colour format", reply["error"]["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,8 +23,9 @@ from https://github.com/Inochi2D/example-models, licensed CC-BY 4.0
 docs/assets/rig-joints-ai.png shows "Aka" and "Midori" by seagetch from the same repository,
 also CC-BY 4.0, with the rig's joints drawn over them.
 
-The captions utility (audio.transcribe.subtitles) downloads OpenAI's Whisper large-v3-turbo model
-(MIT), converted to 8-bit by the Hugging Face user Zoont, the first time it is used. Captions are
+The speech utilities (audio.transcribe.subtitles, audio.transcribe.speech and
+audio.transcribe.detect-language) download OpenAI's Whisper large-v3-turbo model (MIT), converted to
+8-bit by the Hugging Face user Zoont, the first time one of them is used. Captions are
 drawn with Poppins ExtraBold by the Poppins Project Authors (SIL Open Font License 1.1). Both are
 checked by SHA-256, kept in the local .cw folder, and never stored in this repository.
 

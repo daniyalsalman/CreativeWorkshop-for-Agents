@@ -4,6 +4,7 @@
 """
 import contextlib
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -76,6 +77,21 @@ class Pyramid(unittest.TestCase):
         self.assertEqual(level("image.effect.vintage-print"), 2)
         self.assertEqual(level("image.social.retro-avatar"), 3)
 
+    def test_share_card_recipe_crops_resizes_and_budgets(self):
+        steps = self.s["pipeline"].compile(self.s["pipeline"].load("image.web.og-card"))
+        self.assertEqual([s["block_id"] for s in steps],
+                         ["image.geometry.crop", "image.geometry.resize", "image.compress.web-budget"])
+        self.assertEqual([s["settings"] for s in steps],
+                         [{"box": "", "aspect": 1200 / 630, "gravity": "center"},
+                          {"width": 1200, "height": 630}, {"max_size_kb": 200, "strict_lossless": False}])
+
+    def test_audio_preview_recipe_trims_normalizes_and_exports(self):
+        steps = self.s["pipeline"].compile(self.s["pipeline"].load("audio.social.clip-preview"))
+        self.assertEqual([s["block_id"] for s in steps],
+                         ["audio.edit.trim", "audio.master.normalize", "audio.format.convert"])
+        self.assertEqual((steps[0]["settings"]["end"], steps[1]["settings"]["target_lufs"],
+                          steps[2]["settings"]["bitrate"]), (30, -14.0, "128k"))
+
     def test_short_recipe_names_after_a_pass_through(self):
         with tempfile.TemporaryDirectory() as folder:
             recipes = os.path.join(folder, "image", "photo")
@@ -144,6 +160,18 @@ class Pyramid(unittest.TestCase):
                 self.assertIn("video.", out.getvalue())
                 self.assertNotIn("image.filter.blur", out.getvalue())
 
+    def test_cli_inspect_tolerates_properties_without_a_kind(self):
+        cli = self.s["interface"]
+        with tempfile.TemporaryDirectory() as folder:
+            props = os.path.join(folder, "props.json")
+            with open(props, "w", encoding="utf-8") as f:
+                json.dump({"width": 640, "height": 480}, f)
+            with mock.patch.object(cli.pipeline, "run", return_value=[{"output": {"path": props}}]), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cli.main(["inspect", FIXTURE]), 0)
+            self.assertIn("Image", out.getvalue().splitlines()[0])
+            self.assertIn("width", out.getvalue())
+
     def test_cli_inspect_media_without_printing_embedded_tags(self):
         for folder, name, kind, prop in (
             ("audio", "tone.wav", "Audio", "sample_rate"),
@@ -156,6 +184,18 @@ class Pyramid(unittest.TestCase):
                 self.assertIn(kind, out.getvalue().splitlines()[0])
                 self.assertIn(prop, out.getvalue())
                 self.assertNotIn("tags", out.getvalue())
+
+    def test_describe_handles_a_required_input_without_file_extensions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(os.path.join(folder, "test"))
+            with open(os.path.join(folder, "test", "bundle.yaml"), "w", encoding="utf-8") as f:
+                f.write("recipe: test.bundle\nversion: 1.0.0\n"
+                        "inputs: { bundle: HostBundle, extra: HostBundle }\n"
+                        "outputs: { bundle: { type: HostBundle, from: $inputs.bundle } }\n"
+                        "steps:\n  scrub: { use: media.metadata.strip, in: $inputs.extra }\n")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(system_with(recipes_dir=folder)["interface"].main(["describe", "test.bundle"]), 0)
+                self.assertIn("my-extra.bin", out.getvalue())
 
     def test_cli_chain_examples_compile(self):
         for block in self.s["registry"].blocks():
@@ -170,6 +210,30 @@ class Pyramid(unittest.TestCase):
         pipeline = self.s["pipeline"]
         pipeline.compile(pipeline.load("3d.format.convert", {"format": "off"}))
         self.assertEqual(self.s["registry"].type_for_file("cube.off"), "Mesh")
+
+    def test_a_lottie_animation_is_told_apart_from_other_json(self):
+        registry = self.s["registry"]
+        fixtures = os.path.join(ROOT, "conformance", "fixtures")
+        sample = os.path.join(fixtures, "animation", "sample.json")
+        self.assertEqual(registry.type_for_file(sample), "Data")
+        self.assertEqual(registry.type_for_file(sample, "Animation"), "Animation")
+        self.assertEqual(self.s["pipeline"].plan("animation.render.video", [sample])["input"], "Animation")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "answers.JSON")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write('{"layers":"one","fr":"France","ip":"London","op":"X"}')
+            self.assertEqual(registry.type_for_file(path, "Data"), "Data")
+            self.assertEqual(registry.type_for_file(path), "Data")
+            self.assertEqual(registry.type_for_file(path, "Animation"), "Animation")
+        self.assertEqual(registry.type_for_file(os.path.join(fixtures, "data", "sample.json")), "Data")
+        self.assertEqual(registry.type_for_file("a-result-to-be-written.json"), "Data")
+        self.assertEqual(registry.type_for_file("hero.lottie"), "Animation")
+        with tempfile.TemporaryDirectory() as tmp:
+            for text in ("", "[1, 2]", "{broken", "[" * 2000 + "]" * 2000):
+                path = os.path.join(tmp, "odd.json")
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+                self.assertEqual(registry.type_for_file(path, "Animation"), "Data")
 
     def test_nested_recipes_flatten_into_one_plan(self):
         steps = self.s["pipeline"].compile(self.s["pipeline"].load(os.path.join(ROOT, "recipes/image/social/retro-avatar.yaml")))
@@ -215,6 +279,19 @@ class Graphs(unittest.TestCase):
                 self.assertEqual(self.s["interface"].main(["run", path, FIXTURE, "-o", os.path.join(folder, "one.png")]), 1)
             self.assertEqual(sorted(os.listdir(out)), ["landscape.facts.json", "landscape.soft.png"])
             self.assertIn("output.needs-folder", err.getvalue())
+
+    def test_subtitle_generation_transcribes_and_attaches_a_track(self):
+        pipeline = self.s["pipeline"]
+        plan = pipeline.plan("video.subtitle.generate", [self.CLIP])
+        self.assertEqual(plan["input"], "Video")
+        self.assertEqual(plan["outputs"], {"video": "Video", "subtitles": "Subtitle"})
+        steps = pipeline.compile(pipeline.load("video.subtitle.generate"))
+        self.assertEqual([s["block_id"] for s in steps],
+                         ["video.audio.extract", "audio.transcribe.subtitles",
+                          "video.subtitle.convert", "video.subtitle.add-track"])
+        self.assertFalse(steps[1]["settings"]["words"])
+        self.assertEqual(steps[2]["settings"]["format"], "srt")
+        self.assertEqual(steps[3]["wires"], {"video": ("input",), "subtitle": ("step", 1, "subtitle")})
 
     def test_a_named_recipe_keeps_all_its_outputs_and_nests(self):
         kit = self.s["registry"].block("video.social.post-kit")
@@ -286,6 +363,13 @@ class Errors(unittest.TestCase):
                     self.assertEqual(error["code"], "recipe.invalid")
                     self.assertIn(f"duplicate key {key!r} on line {line}", error["message"])
 
+    def test_cli_help_shows_extra_inputs_and_multi_output_examples(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.s["interface"].main(["--help"]), 0)
+        text = out.getvalue()
+        self.assertIn("--port file.srt", text)
+        self.assertIn("video.subtitle.generate clip.mp4 -o out/", text)
+
     def test_cli_add_without_a_tool_is_a_usage_error(self):
         with contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(self.s["interface"].main(["add"]), 1)
@@ -300,6 +384,10 @@ class Errors(unittest.TestCase):
                         "  - geometry.rotate: *preset\n")
             steps = self.s["pipeline"].plan(path, [FIXTURE])["steps"]
             self.assertEqual([step["settings"]["degrees"] for step in steps], [180, 180])
+
+    def test_empty_chain_with_all_outputs_reports_no_outputs(self):
+        recipe = {"name": "empty", "input": "Image", "output": "Image", "steps": [], "all_outputs": True}
+        self.assertEqual(self.s["pipeline"].compile(recipe), [])
 
     def test_bad_recipes_report_structured_errors(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -322,10 +410,13 @@ class Errors(unittest.TestCase):
 
     def test_cli_setting_does_not_take_the_next_flag_as_its_value(self):
         cli = self.s["interface"]
-        for flag in ("--explain", "-o", "--output"):
+        for flag in ("--explain", "-o", "--output", "--white", "--in", "--out", "--unknown"):
             with self.subTest(flag=flag), contextlib.redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(cli.main(["plan", "image.adjust.tint", FIXTURE, "--black", flag]), 1)
                 self.assertIn("--black needs a value", err.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main(["plan", "image.adjust.tint", FIXTURE, "--black=--white"]), 0)
+            self.assertIn("black=--white", out.getvalue())
 
     def test_cli_accepts_explicit_paths_to_flag_like_filenames(self):
         with tempfile.TemporaryDirectory() as folder, contextlib.chdir(folder), contextlib.redirect_stdout(io.StringIO()):
@@ -509,6 +600,13 @@ class Decoupling(unittest.TestCase):
         finally:
             shutil.rmtree(empty)
 
+    def test_choosing_an_implementation_does_not_reorder_registrations(self):
+        impls = [{"kind": "recipe", "status": "experimental"},
+                 {"kind": "provider", "machine": "pillow", "status": "stable"}]
+        chosen = system_with()["router"].choose({"id": "test.block", "implementations": impls})
+        self.assertEqual(chosen[0]["kind"], "provider")
+        self.assertEqual([i["kind"] for i in impls], ["recipe", "provider"])
+
     def test_the_dependency_checker_catches_coupling(self):
         with validation_checkout() as root:
             violation = os.path.join(root, "modules", "router-simple", "src", "_violation.py")
@@ -645,6 +743,35 @@ class Cache(unittest.TestCase):
             with self.assertRaises(TypeError):
                 store.cache_put("test", {"image": object()})
             self.assertEqual(store.cache_get("test"), outputs)
+
+    def test_cache_entry_outside_the_store_is_ignored(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = system_with(state_dir=folder)["store"]
+            outsider = os.path.join(folder, "outside.png")
+            with open(outsider, "wb") as f:
+                f.write(b"external")
+            store.cache_put("test", {"image": {"path": outsider, "hash": "sha256:fake",
+                                               "format": "png", "type": "Image"}})
+            self.assertIsNone(store.cache_get("test"))
+
+    def test_crashed_provider_session_is_closed_and_removed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            s = system_with(state_dir=folder)
+            closed = []
+
+            class Session:
+                def call(self, method, params):
+                    exc = RuntimeError("gone")
+                    exc.error = {"code": "runtime.crashed", "message": "gone"}
+                    raise exc
+
+                def close(self):
+                    closed.append(True)
+
+            with mock.patch.object(s["runtime"], "session", return_value=Session()):
+                self.assertEqual(error_code(lambda: s["pipeline"].run("image.adjust.invert", [FIXTURE])), "runtime.crashed")
+            self.assertEqual(closed, [True])
+            self.assertEqual(s["executor"].sessions, {})
 
     def test_executor_rejects_missing_or_misplaced_outputs_before_caching(self):
         with tempfile.TemporaryDirectory() as folder:

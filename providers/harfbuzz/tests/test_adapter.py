@@ -12,6 +12,8 @@ import zlib
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
 FONT = os.path.join(ROOT, "conformance", "fixtures", "font", "sample.ttf")
+sys.path.insert(0, os.path.dirname(ADAPTER))
+import adapter  # noqa: E402
 
 
 class HarfBuzzTests(unittest.TestCase):
@@ -116,6 +118,18 @@ class HarfBuzzTests(unittest.TestCase):
         props, rows = self.render(**settings, direction="rtl")
         self.assertEqual(props["direction"], "rtl")
         self.assertEqual(rows[72], paper * 3 + ink * 12 + paper * 15 + ink * 47 + paper * 3)
+
+    def test_detected_direction_keeps_numbers_in_order(self):
+        for text, direction in (("123", "ltr"), ("\u06f1\u06f2\u06f3", "ltr"), ("\u0661\u066b\u0665\u066a", "ltr"), ("Hi", "ltr"),
+                                ("\u06f1\u06f2 \u06f3", "ltr"), ("\u0661 \u0662 \u0663", "rtl"),
+                                ("\u0661\u0665 \u066a", "ltr"), ("\u0661\u0662 \u0661\u0663", "ltr"),
+                                ("\u0633\u0644\u0627\u0645", "rtl"), ("\u05e9\u05dc\u05d5\u05dd", "rtl"), ("- \u0633", "rtl")):
+            with self.subTest(text=text):
+                _, buf = adapter._layout(FONT, text, "auto")
+                order = [info.cluster for info in buf.glyph_infos]
+                self.assertEqual(str(buf.direction), direction)
+                self.assertEqual(order, sorted(order, reverse=direction == "rtl"))
+        self.assertEqual(str(adapter._layout(FONT, "\u06f1\u06f2", "rtl")[1].direction), "rtl")
 
     def test_render_accepts_spaces_within_one_script(self):
         props, _ = self.render(text="A B")

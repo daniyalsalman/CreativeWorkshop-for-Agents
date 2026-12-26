@@ -1,0 +1,12 @@
+recipe: video.subtitle.generate
+version: 1.0.0
+summary: "Transcribe speech into an editable SRT file and attach it to the clip as a selectable track."
+inputs: { video: Video }
+outputs:
+  video:     { type: Video,    from: $captioned }
+  subtitles: { type: Subtitle, from: $srt }
+steps:
+  voice:     { use: video.audio.extract@1,        in: $inputs.video }
+  words:     { use: audio.transcribe.subtitles@1, in: $voice, with: { words: false } }
+  srt:       { use: video.subtitle.convert@1,     in: $words, with: { format: srt } }
+  captioned: { use: video.subtitle.add-track@1,   in: { video: $inputs.video, subtitle: $words } }

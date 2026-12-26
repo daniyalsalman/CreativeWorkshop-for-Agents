@@ -19,6 +19,7 @@ import zipfile
 import imageio_ffmpeg
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+import areas  # noqa: E402
 import camera  # noqa: E402
 
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
@@ -1358,6 +1359,183 @@ class FFmpegAdapterTests(unittest.TestCase):
         video = self.invoke("video.audio.mute@1", "video", clip)["result"]["outputs"]["video"]
         self.assertEqual(video["format"], "mov")
         self.assertFalse(video["props"]["has_audio"])
+
+
+class HideAreasTests(unittest.TestCase):
+    """The picture is a fine checkerboard, so any part of it that can still be seen has strong contrast."""
+    WIDTH, HEIGHT, RATE = 320, 180, 10
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.video = os.path.join(cls.tmp, "checks.mp4")
+        cls.make(cls.video)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    @classmethod
+    def make(cls, path, *extra):
+        checks = f"color=gray:s={cls.WIDTH}x{cls.HEIGHT}:r={cls.RATE}:d=2,format=gray,geq=lum='255*mod(floor(X/4)+floor(Y/4),2)'"
+        subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", checks, "-f", "lavfi", "-i", "sine=d=2", "-crf", "10",
+                        "-pix_fmt", "yuv420p", *extra, path], check=True, capture_output=True)
+
+    def hide(self, tracks, settings=None, video=None, key="faces", brief=None):
+        self.output_dir = tempfile.mkdtemp(dir=self.tmp)
+        areas = os.path.join(self.output_dir, "areas.json")
+        with open(areas, "w", encoding="utf-8") as f:
+            data = {key: [{"boxes": boxes} for boxes in tracks]}
+            if brief:
+                data["brief"] = [{"boxes": brief}]
+            json.dump(data, f)
+        request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+            "capability": "video.effects.hide-areas@1", "settings": settings or {}, "output_dir": os.path.dirname(areas),
+            "inputs": {"video": {"path": video or self.video}, "areas": {"path": areas}}}}
+        out = subprocess.run([sys.executable, "-I", "-X", "utf8", ADAPTER], input=json.dumps(request) + "\n",
+                             capture_output=True, text=True, encoding="utf-8").stdout
+        return json.loads(out)
+
+    def frames(self, tracks, settings=None, **more):
+        result = self.hide(tracks, settings, **more)
+        self.assertNotIn("error", result)
+        raw = subprocess.run([FFMPEG, "-v", "error", "-i", result["result"]["outputs"]["video"]["path"], "-f", "rawvideo",
+                              "-pix_fmt", "gray", "-fps_mode", "passthrough", "-"], check=True, capture_output=True).stdout
+        size = self.WIDTH * self.HEIGHT
+        self.assertEqual(len(raw), 2 * self.RATE * size)
+        return [raw[n:n + size] for n in range(0, len(raw), size)]
+
+    def contrast(self, frame, x, y, width, height):
+        """Difference between the lightest and darkest pixel in a part of the picture, given as fractions."""
+        x0, x1 = round(x * self.WIDTH), round((x + width) * self.WIDTH)
+        y0, y1 = round(y * self.HEIGHT), round((y + height) * self.HEIGHT)
+        part = b"".join(frame[row * self.WIDTH + x0:row * self.WIDTH + x1] for row in range(y0, y1))
+        return max(part) - min(part)
+
+    def moving(self, t):
+        return 0.1 + 0.3 * t, 0.4, 0.12, 0.2
+
+    def test_every_style_hides_a_moving_area_and_leaves_the_rest(self):
+        track = [[n / 10, *self.moving(n / 10)] for n in range(20)]
+        for style in ("blur", "pixelate", "cover"):
+            for shape in ("box", "oval"):
+                with self.subTest(style=style, shape=shape):
+                    for n, frame in enumerate(self.frames([track], {"style": style, "shape": shape})):
+                        self.assertLess(self.contrast(frame, *self.moving(n / 10)), 70, n)
+                        self.assertGreater(self.contrast(frame, 0, 0, 1, 0.2), 180, n)
+                        self.assertGreater(self.contrast(frame, 0, 0.8, 1, 0.2), 180, n)
+                        self.assertGreater(self.contrast(frame, 0.85, 0.4, 0.1, 0.2), 180, n)
+
+    def test_an_area_stays_hidden_between_two_sightings(self):
+        track = [[t, *self.moving(t)] for t in (0, 0.5, 1.0, 1.5, 1.9)]
+        for n, frame in enumerate(self.frames([track], {"grow": 0.1})):
+            self.assertLess(self.contrast(frame, *self.moving(n / 10)), 70, n)
+
+    def test_hiding_starts_early_ends_late_and_follows_the_movement(self):
+        track = [[t / 10, *self.moving(t / 10)] for t in range(8, 13)]
+        frames = self.frames([track], {"grow": 0.1, "linger": 0.3})
+        for n in range(5, 16):
+            self.assertLess(self.contrast(frames[n], *self.moving(n / 10)), 70, n)
+        for n in (0, 3, 17, 19):
+            self.assertGreater(self.contrast(frames[n], *self.moving(n / 10)), 180, n)
+
+    def test_areas_of_very_different_sizes_are_all_hidden(self):
+        small, large = (0.05, 0.05, 0.05, 0.08), (0.4, 0.2, 0.45, 0.7)
+        for style in ("blur", "pixelate"):
+            frames = self.frames([[[0, *small], [1.9, *small]], [[0, *large], [1.9, *large]]], {"style": style})
+            for box in (small, large):
+                self.assertLess(self.contrast(frames[9], *box), 70)
+
+    def test_masks_cover_turns_inside_a_single_mask_interval(self):
+        track = [(t, x, 0.4, 0.1, 0.1) for t, x in [(0, 0.05), (0.02, 0.8), (0.04, 0.05)]]
+        first = next(areas.masks([track], (320, 180), 30, 0, 0, False))
+        for x in (0.1, 0.55, 0.85):
+            self.assertEqual(first[81 * 320 + round(x * 320)], 255)
+        self.assertEqual(first[10], 0)
+
+    def test_linger_covers_growth_before_and_after_sightings(self):
+        growing = [(0, 0.45, 0.45, 0.10, 0.10), (2/30, 0.415, 0.415, 0.17, 0.17)]
+        shrinking = [(2/3 - t, x, y, w, h) for t, x, y, w, h in reversed(growing)]
+        for track in (growing, shrinking):
+            with self.subTest(track=track):
+                masks = areas.masks([track], (320, 180), 30, 0.3, 0.3, True, 1/30)
+                for _ in range(11):
+                    mask = next(masks)
+                # At 1/3 s the projected face spans x=88..232 across the centre row.
+                for x in (95, 160, 220):
+                    self.assertEqual(mask[90 * 320 + x], 255)
+
+    def test_brief_second_face_is_hidden_alongside_a_steady_face(self):
+        steady, brief = (0.1, 0.2, 0.1, 0.2), (0.7, 0.2, 0.1, 0.2)
+        frames = self.frames([[[0, *steady], [1.9, *steady]]], {"style": "cover"}, brief=[[1, *brief]])
+        for box in (steady, brief):
+            self.assertLess(self.contrast(frames[10], *box), 70)
+        self.assertGreater(self.contrast(frames[0], *brief), 180)
+
+    def test_a_valid_area_does_not_hide_an_empty_second_track(self):
+        valid = [[0, 0.1, 0.2, 0.1, 0.2]]
+        result = self.hide([valid, []])
+        self.assertEqual(result["error"]["data"]["code"], "video.no-areas-given")
+
+    def test_invalid_or_unusable_tracks_do_not_export_a_clean_copy(self):
+        for box in ((0, 0, 0, 0, 0.2), (0, 0, 0, 0.2, -0.1), (-1, 0, 0, 0.1, 0.1),
+                    (0, 1.2, 0.3, 0.1, 0.1), (0, 0.4, -0.6, 0.2, 0.2), (5, 0.1, 0.1, 0.2, 0.2)):
+            with self.subTest(box=box):
+                self.assertIn("error", self.hide([[box]]))
+
+    def test_a_time_in_the_audio_tail_cannot_hide_a_picture(self):
+        source = os.path.join(self.tmp, "long-audio.mp4")
+        self.make(source, "-vf", "trim=duration=0.5")
+        result = self.hide([[[1.4, 0.1, 0.2, 0.1, 0.2]]], video=source)
+        self.assertEqual(result["error"]["data"]["code"], "video.nothing-to-hide")
+        self.assertEqual(os.listdir(self.output_dir), ["areas.json"])
+
+    def test_a_valid_mask_cannot_hide_a_second_track_in_the_audio_tail(self):
+        source = os.path.join(self.tmp, "two-tracks.mp4")
+        self.make(source, "-vf", "trim=duration=0.5")
+        result = self.hide([[[0, 0.1, 0.2, 0.1, 0.2]], [[1.4, 0.5, 0.2, 0.1, 0.2]]], video=source)
+        self.assertEqual(result.get("error", {}).get("data", {}).get("code"), "video.nothing-to-hide")
+        self.assertEqual(os.listdir(self.output_dir), ["areas.json"])
+
+    def test_hiding_a_single_moment_covers_the_picture_on_screen(self):
+        area = (0.4, 0.3, 0.15, 0.2)
+        frames = self.frames([[[0.58, *area]]], {"style": "cover", "linger": 0})
+        self.assertLess(self.contrast(frames[5], *area), 70)
+        self.assertGreater(self.contrast(frames[8], *area), 180)
+
+    def test_non_square_pixels_keep_their_display_shape(self):
+        source = os.path.join(self.tmp, "wide.mp4")
+        self.make(source, "-vf", "setsar=16/15")
+        result = self.hide([[[0, 0.1, 0.1, 0.2, 0.2]]], video=source)
+        out = result["result"]["outputs"]["video"]["path"]
+        info = subprocess.run([FFMPEG, "-hide_banner", "-i", out], capture_output=True, text=True).stderr
+        self.assertIn("SAR 16:15", info)
+
+    def test_an_area_at_the_edge_of_the_picture(self):
+        for box in ((-0.05, -0.05, 0.2, 0.2), (0.9, 0.9, 0.2, 0.2)):
+            frame = self.frames([[[0, *box], [1.9, *box]]])[9]
+            x, y = max(0, box[0]), max(0, box[1])
+            self.assertLess(self.contrast(frame, x, y, min(1, box[0] + 0.2) - x, min(1, box[1] + 0.2) - y), 70)
+
+    def test_a_file_whose_clock_does_not_start_at_zero(self):
+        late = os.path.join(self.tmp, "late.mkv")
+        self.make(late, "-output_ts_offset", "1.5")
+        track = [[n / 10, *self.moving(n / 10)] for n in range(20)]
+        for n, frame in enumerate(self.frames([track], {"linger": 0, "grow": 0.1}, video=late)):
+            self.assertLess(self.contrast(frame, *self.moving(n / 10)), 70, n)
+
+    def test_sound_and_length_are_kept(self):
+        props = self.hide([[[0, 0.1, 0.1, 0.2, 0.2]]], key="areas")["result"]["outputs"]["video"]["props"]
+        self.assertTrue(props["has_audio"])
+        self.assertEqual((props["width"], props["height"]), (self.WIDTH, self.HEIGHT))
+        self.assertAlmostEqual(props["duration"], 2, delta=0.1)
+
+    def test_nothing_to_hide_is_an_error_not_an_untouched_copy(self):
+        for tracks in ([], [[]]):
+            self.assertEqual(self.hide(tracks)["error"]["data"]["code"], "video.nothing-to-hide")
+        for tracks in ([[[0, 0.1]]], [[["x", 0, 0, 1, 1]]]):
+            self.assertEqual(self.hide(tracks)["error"]["data"]["code"], "video.no-areas-given")
+        self.assertEqual(self.hide([], key="other")["error"]["data"]["code"], "video.no-areas-given")
 
 
 if __name__ == "__main__":

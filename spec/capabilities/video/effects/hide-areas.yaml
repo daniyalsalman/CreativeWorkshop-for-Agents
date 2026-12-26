@@ -1,0 +1,14 @@
+capability: video.effects.hide-areas
+version: 1.0.0
+summary: Blur, pixelate or cover moving areas of a video, such as faces, number plates or screens.
+inputs:
+  video: { type: Video, primary: true }
+  areas: { type: Data, description: "where the areas are over time, as video.analyze.track-faces writes it" }
+outputs:
+  video: { type: Video, primary: true }
+settings:
+  style:  { type: string, enum: [blur, pixelate, cover], default: blur, description: "how to hide an area; cover paints it black and keeps nothing of the picture" }
+  shape:  { type: string, enum: [box, oval], default: box, description: "shape of the hidden area; an oval suits faces" }
+  grow:   { type: number, minimum: 0, maximum: 2, default: 0.3, description: "how far to hide beyond each side of an area, as a share of its size" }
+  linger: { type: number, minimum: 0, maximum: 5, default: 0.3, description: "seconds to keep hiding before an area is first seen and after it is last seen" }
+deterministic: true

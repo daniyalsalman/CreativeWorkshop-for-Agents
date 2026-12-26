@@ -1,6 +1,6 @@
 capability: media.metadata.strip
 version: 1.0.0
-summary: Remove identifying metadata (GPS, camera, author, audio tags, PDF info) for privacy.
+summary: "Remove identifying metadata (EXIF, GPS, camera, author, audio tags, PDF info) from photos, video, audio and PDFs for privacy."
 inputs:
   file: { type: Any, primary: true }
 outputs:

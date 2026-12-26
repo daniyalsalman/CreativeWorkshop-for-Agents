@@ -19,6 +19,7 @@ claims:
 - color.accessibility.contrast
 - color.accessibility.simulate-cvd
 - color.convert.values
+- color.generate.pattern
 - color.palette.harmony
 - color.palette.scale
 - color.palette.swatches
@@ -27,6 +28,7 @@ adds:
 - color.accessibility.contrast
 - color.accessibility.simulate-cvd
 - color.convert.values
+- color.generate.pattern
 - color.palette.harmony
 - color.palette.scale
 - color.palette.swatches

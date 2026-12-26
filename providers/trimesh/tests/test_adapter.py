@@ -241,6 +241,199 @@ class TrimeshTests(unittest.TestCase):
         for cap in ("3d.format.convert@1", "3d.analyze.inspect@1"):
             self.assertIn("no faces", self.invoke(cap, mesh_path=path)["error"]["message"])
 
+    def sphere(self, name="sphere.ply", colors=None):
+        mesh = trimesh.creation.icosphere(subdivisions=4)     # 5120 triangles
+        if colors is not None:
+            mesh.visual.vertex_colors = colors(mesh.vertices)
+        path = os.path.join(self.tmp, name)
+        mesh.export(path)
+        return path
+
+    def decimate(self, path, **settings):
+        response = self.invoke("3d.mesh.decimate@1", settings, mesh_path=path)
+        self.assertIn("result", response, response)
+        return response["result"]["outputs"]["mesh"]
+
+    def test_decimate_keeps_the_asked_share_and_the_shape(self):
+        out = self.decimate(self.sphere(), keep=0.1)
+        self.assertLessEqual(out["props"]["faces"], 512)
+        self.assertGreater(out["props"]["faces"], 400)
+        self.assertTrue(out["props"]["watertight"])
+        np.testing.assert_allclose(trimesh.load_mesh(out["path"]).extents, [2, 2, 2], atol=0.05)
+
+    def test_decimate_face_target_wins_over_keep(self):
+        self.assertEqual(self.decimate(self.sphere(), keep=0.9, faces=300)["props"]["faces"], 300)
+
+    def test_decimate_welds_stl_corners_instead_of_tearing(self):
+        out = self.decimate(self.sphere("sphere.stl"), faces=500, format="stl")
+        self.assertTrue(out["props"]["watertight"])
+
+    def test_decimate_keeps_vertex_colours_in_place(self):
+        def halves(points):
+            return np.where(points[:, :1] > 0, [255, 0, 0, 255], [0, 0, 255, 255]).astype(np.uint8)
+
+        out = self.decimate(self.sphere(colors=halves), faces=400, format="ply")
+        mesh = trimesh.load_mesh(out["path"])
+        colors, x = mesh.visual.vertex_colors, mesh.vertices[:, 0]
+        self.assertTrue((colors[x > 0.3][:, 0] > 200).all())
+        self.assertTrue((colors[x < -0.3][:, 2] > 200).all())
+
+    def test_decimate_never_adds_faces(self):
+        self.assertEqual(self.decimate(CUBE, faces=1000)["props"]["faces"], 12)
+
+    def test_decimate_never_returns_an_empty_mesh(self):
+        self.assertGreaterEqual(self.decimate(self.sphere(), faces=1)["props"]["faces"], 4)
+
+    def test_decimate_refuses_a_textured_mesh(self):
+        response = self.invoke("3d.mesh.decimate@1", {}, mesh_path=self.textured())
+        self.assertIn("image texture", response["error"]["message"])
+
+    def test_decimate_keeps_the_colours_of_parts_with_plain_materials(self):
+        parts = []
+        for x, color in ((0, [255, 0, 0, 255]), (3, [0, 0, 255, 255])):
+            part = trimesh.creation.icosphere(subdivisions=3)
+            part.apply_translation([x, 0, 0])
+            part.visual = trimesh.visual.TextureVisuals(
+                material=trimesh.visual.material.PBRMaterial(baseColorFactor=color))
+            parts.append(part)
+        path = os.path.join(self.tmp, "two.glb")
+        trimesh.Scene(parts).export(path)
+        out = self.decimate(path, keep=0.25, format="ply")
+        mesh = trimesh.load_mesh(out["path"])
+        colors, x = mesh.visual.vertex_colors, mesh.vertices[:, 0]
+        self.assertEqual(colors[x < 1.5][:, :3].tolist(), [[255, 0, 0]] * int((x < 1.5).sum()))
+        self.assertEqual(colors[x > 1.5][:, :3].tolist(), [[0, 0, 255]] * int((x > 1.5).sum()))
+
+    def test_decimate_reads_an_uncoloured_glb(self):
+        self.assertLess(self.decimate(self.sphere("sphere.glb"), keep=0.2)["props"]["faces"], 1100)
+
+    def test_decimate_exports_obj(self):
+        out = self.decimate(self.sphere(), keep=0.2, format="obj")
+        self.assertLessEqual(out["props"]["faces"], 1100)
+        self.assertTrue(os.path.exists(out["path"]))
+
+    def test_decimate_rejects_invalid_keep(self):
+        response = self.invoke("3d.mesh.decimate@1", {"keep": 1.5}, mesh_path=self.sphere())
+        self.assertIn("error", response, response)
+
+    def test_decimate_converts_face_colours_to_vertex_colours(self):
+        mesh = trimesh.creation.icosphere(subdivisions=3)
+        face_colors = np.tile([[255, 0, 0, 255]], (len(mesh.faces), 1))
+        face_colors[mesh.vertices[mesh.faces[:, 0], 0] > 0] = [0, 0, 255, 255]
+        mesh.visual = trimesh.visual.ColorVisuals(mesh, face_colors=face_colors)
+        path = os.path.join(self.tmp, "face.ply")
+        mesh.export(path)
+        # Face-colour meshes must not crash decimation; colours are converted
+        # to vertex colours internally.
+        out = self.decimate(path, keep=0.3, format="ply")
+        self.assertGreater(out["props"]["faces"], 0)
+
+    def _open_plane(self, n=5):
+        """An n x n open plane (2 n^2 triangles) with a rectangular border."""
+        vertices = np.array([[i, j, 0.0] for i in range(n + 1) for j in range(n + 1)])
+        faces = []
+        for i in range(n):
+            for j in range(n):
+                a = i * (n + 1) + j
+                b = a + 1
+                c = a + (n + 1)
+                d = c + 1
+                faces.append([a, b, c])
+                faces.append([b, d, c])
+        return trimesh.Trimesh(vertices=vertices, faces=np.array(faces), process=False)
+
+    def test_decimate_keeps_open_border(self):
+        mesh = self._open_plane()
+        path = os.path.join(self.tmp, "open.ply")
+        mesh.export(path)
+        out = self.decimate(path, faces=10)
+        reduced = trimesh.load_mesh(out["path"])
+        # With keep_borders=True (default), border vertices can't collapse,
+        # so the bounding box stays intact.
+        np.testing.assert_allclose(reduced.bounds, mesh.bounds, atol=1e-4)
+
+    def test_decimate_keep_borders_false_allows_more_reduction(self):
+        mesh = self._open_plane()
+        path = os.path.join(self.tmp, "open.ply")
+        mesh.export(path)
+        with_borders = self.decimate(path, faces=10, keep_borders=True)
+        without_borders = self.decimate(path, faces=10, keep_borders=False)
+        # Letting borders collapse allows reduction closer to the target.
+        self.assertLessEqual(
+            without_borders["props"]["faces"], with_borders["props"]["faces"])
+
+    def test_decimate_face_colours_preserve_zones(self):
+        mesh = trimesh.creation.icosphere(subdivisions=3)
+        centroids = mesh.triangles_center
+        face_colors = np.where(
+            centroids[:, :1] > 0,
+            [255, 0, 0, 255],
+            [0, 0, 255, 255]
+        ).astype(np.uint8)
+        mesh.visual = trimesh.visual.ColorVisuals(mesh, face_colors=face_colors)
+        path = os.path.join(self.tmp, "face.ply")
+        mesh.export(path)
+        out = self.decimate(path, keep=0.3, format="ply")
+        loaded = trimesh.load_mesh(out["path"])
+        colors = loaded.visual.vertex_colors
+        x = loaded.vertices[:, 0]
+        # Vertices well inside the red half should be red; deep in blue, blue.
+        if (x > 0.5).any():
+            self.assertTrue((colors[x > 0.5][:, 0] > 200).all())
+        if (x < -0.5).any():
+            self.assertTrue((colors[x < -0.5][:, 2] > 200).all())
+
+    def _two_part_scene(self, path="two.glb"):
+        scene = trimesh.Scene()
+        for x, color in ((0, [255, 0, 0, 255]), (3, [0, 0, 255, 255])):
+            part = trimesh.creation.icosphere(subdivisions=3)
+            part.visual = trimesh.visual.TextureVisuals(
+                material=trimesh.visual.material.PBRMaterial(
+                    baseColorFactor=color, metallicFactor=0.5, roughnessFactor=0.3))
+            scene.add_geometry(part, transform=trimesh.transformations.translation_matrix([x, 0, 0]))
+        p = os.path.join(self.tmp, path)
+        scene.export(p)
+        return p
+
+    def test_decimate_bakes_node_transforms_into_flat_formats(self):
+        path = self._two_part_scene()
+        for fmt in ("ply", "stl"):
+            for keep in (0.25, 1.0):
+                with self.subTest(format=fmt, keep=keep):
+                    out = self.decimate(path, keep=keep, format=fmt)
+                    mesh = trimesh.load_mesh(out["path"])
+                    np.testing.assert_allclose(mesh.bounds, [[-1, -1, -1], [4, 1, 1]], atol=0.05)
+                    self.assertEqual(len(mesh.faces), out["props"]["faces"])
+                    if fmt == "ply":
+                        x = mesh.vertices[:, 0]
+                        colors = mesh.visual.vertex_colors[:, :3]
+                        self.assertTrue((colors[x < 1.5] == [255, 0, 0]).all())
+                        self.assertTrue((colors[x > 1.5] == [0, 0, 255]).all())
+
+    def test_decimate_scene_keeps_parts_and_materials(self):
+        path = self._two_part_scene()
+        out = self.decimate(path, keep=0.25, format="glb")
+        loaded = trimesh.load_scene(out["path"])
+        geoms = [g for g in loaded.geometry.values()
+                 if isinstance(g, trimesh.Trimesh)]
+        self.assertEqual(len(geoms), 2)
+        for g in geoms:
+            mat = g.visual.material
+            self.assertEqual(mat.metallicFactor, 0.5)
+            self.assertEqual(mat.roughnessFactor, 0.3)
+        total_faces = sum(len(g.faces) for g in geoms)
+        self.assertLess(total_faces, 2 * 1280)  # reduced from ~2560
+
+    def test_decimate_scene_face_budget_distributed(self):
+        path = self._two_part_scene()
+        out = self.decimate(path, faces=400, format="glb")
+        loaded = trimesh.load_scene(out["path"])
+        geoms = [g for g in loaded.geometry.values()
+                 if isinstance(g, trimesh.Trimesh)]
+        total = sum(len(g.faces) for g in geoms)
+        self.assertGreaterEqual(total, 8)  # at least 4 per part
+        self.assertLessEqual(total, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

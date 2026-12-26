@@ -16,6 +16,6 @@ activity:
   archived: false
 status: triaged
 could_add:
-- vector.generate.pattern
+- color.generate.pattern
 notes: 'vector-design-font: Low-poly SVG backgrounds only; GPL and no push since 2025-05.'
 risks: GPL-3.0.

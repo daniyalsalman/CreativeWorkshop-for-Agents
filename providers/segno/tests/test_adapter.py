@@ -59,6 +59,21 @@ class SegnoTests(unittest.TestCase):
 
         self.assertEqual(svg("utf-8-sig"), svg("utf-8"))
 
+    def test_transparent_background(self):
+        def svg(light):
+            path = self.call({"method": "invoke", "params": {
+                "capability": "design.code.qr@1", "settings": {"light": light, "dark": "#224488"},
+                "inputs": {"text": {"path": self.txt}}, "output_dir": self.tmp}})[0]["result"]["outputs"]["vector"]["path"]
+            with open(path, encoding="utf-8") as f:
+                return f.read()
+
+        solid, clear = svg("#ffffff"), svg("transparent")
+        self.assertIn("#fff", solid)
+        self.assertNotIn("#fff", clear)
+        self.assertEqual((solid.count("<path"), clear.count("<path")), (2, 1))
+        self.assertIn("#248", clear)
+        self.assertEqual(svg("none"), clear)
+
 
 if __name__ == "__main__":
     unittest.main()

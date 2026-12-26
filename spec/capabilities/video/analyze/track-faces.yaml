@@ -4,7 +4,7 @@ summary: Find every face in a video and where it moves over time.
 inputs:
   video: { type: Video, primary: true }
 outputs:
-  faces: { type: Data, primary: true, description: "JSON with one entry per face: when it is seen and its box over time, as fractions of the picture" }
+  faces: { type: Data, primary: true, description: "JSON with faces and brief sightings. Each track has boxes [seconds, x, y, width, height] in picture fractions. Use both faces and brief for masking." }
 settings:
   rate:       { type: number, minimum: 1, maximum: 30, default: 8, description: "how many times a second to look" }
   confidence: { type: number, minimum: 0.1, maximum: 0.99, default: 0.7, description: "how sure to be that something is a face; lower finds more and makes more mistakes" }

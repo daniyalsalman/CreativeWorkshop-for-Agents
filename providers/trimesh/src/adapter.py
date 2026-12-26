@@ -1,9 +1,10 @@
-"""trimesh provider: speaks provider-protocol@1 for 3D mesh inspection, measurement, repair, and transform."""
+"""trimesh provider: speaks provider-protocol@1 for 3D mesh inspection, measurement, repair, transform, and decimation."""
 import json
 import math
 import os
 import sys
 
+import fast_simplification
 import numpy as np
 import trimesh
 
@@ -55,7 +56,11 @@ def _paint_as_texture(mesh):
 
 
 def _load_mesh(path):
-    scene = trimesh.load_scene(path)
+    return _flatten_scene(trimesh.load_scene(path))
+
+
+def _flatten_scene(scene):
+    """Bake node transforms into the vertices and keep the colours of each part."""
     parts = [part for part in scene.geometry.values() if isinstance(part, trimesh.Trimesh) and len(part.faces)]
     for part in parts:
         if part.visual.kind == "face":
@@ -183,6 +188,167 @@ def mesh_transform(inp, s, out_dir):
     return _export_mesh(mesh, out_dir, fmt)
 
 
+def _has_picture(mesh):
+    """True when the look depends on an image, which needs texture coordinates to stay in place."""
+    if mesh.visual.kind != "texture":
+        return False
+    material = mesh.visual.material
+    names = ("image", "baseColorTexture", "normalTexture", "emissiveTexture",
+             "occlusionTexture", "metallicRoughnessTexture")
+    return any(getattr(material, name, None) is not None for name in names)
+
+
+def _transfer_face_colors(centroids, face_colors, result):
+    """Give each new vertex the colour of the closest original face.
+
+    Takes centroid and colour arrays directly so we never touch the original
+    mesh's visual properties (which would trigger trimesh's lazy face->vertex
+    conversion and require SciPy).
+    """
+    verts = result.vertices
+    n = len(verts)
+    out = np.empty((n, 4), dtype=np.uint8)
+    chunk = max(1, 5_000_000 // max(len(centroids), 1))
+    for i in range(0, n, chunk):
+        block = verts[i:i + chunk]
+        d2 = ((block[:, None, :] - centroids[None, :, :]) ** 2).sum(-1)
+        out[i:i + chunk] = face_colors[d2.argmin(axis=1)]
+    result.visual = trimesh.visual.ColorVisuals(result, vertex_colors=out)
+    return result
+
+
+def _real_picture(mesh, inp):
+    """True when the mesh has an image texture that came from the file itself.
+
+    When several plain-coloured parts are joined into one mesh, trimesh may
+    synthesise a picture. That picture is safe to turn back into vertex colours.
+    A picture that was already in the file is not - it encodes real UV data.
+    """
+    if not _has_picture(mesh):
+        return False
+    scene = trimesh.load_scene(inp)
+    parts = [p for p in scene.geometry.values() if isinstance(p, trimesh.Trimesh)]
+    return any(_has_picture(part) for part in parts)
+
+
+def _scene_parts(scene):
+    """Return (node_name, geom_name, mesh, transform) for every mesh part."""
+    parts = []
+    for node_name in scene.graph.nodes_geometry:
+        transform, geom_name = scene.graph.get(node_name)
+        geom = scene.geometry.get(geom_name)
+        if isinstance(geom, trimesh.Trimesh) and len(geom.faces):
+            parts.append((node_name, geom_name, geom, transform))
+    return parts
+
+
+def _export_scene(scene, out_dir, fmt):
+    if fmt in ("ply", "stl"):
+        return _export_mesh(_flatten_scene(scene), out_dir, fmt)
+    out = os.path.join(out_dir, f"mesh.{fmt}")
+    options = {"embed_buffers": True} if fmt == "gltf" else {}
+    scene.export(out, file_type=fmt, **options)
+    parts = [g for g in scene.geometry.values() if isinstance(g, trimesh.Trimesh)]
+    total_v = sum(len(p.vertices) for p in parts)
+    total_f = sum(len(p.faces) for p in parts)
+    watertight = all(_welded(p).is_watertight for p in parts) if parts else False
+    return {"mesh": {"path": out, "format": fmt, "props": {
+        "vertices": int(total_v), "faces": int(total_f),
+        "watertight": bool(watertight), "format": fmt,
+        "bytes": os.path.getsize(out),
+    }}}
+
+
+def _decimate_part(part, target, keep_borders):
+    """Decimate a single Trimesh, preserving its visual (PBR or colours)."""
+    if target >= len(part.faces):
+        return part.copy()
+
+    if _has_picture(part):
+        raise ValueError(
+            "this mesh has an image texture, which decimation would lose. "
+            "Use an untextured or vertex-coloured mesh")
+
+    # Snapshot face colours as numpy arrays instead of using part.copy().
+    # part.copy() triggers trimesh's visual.copy() which lazily calls
+    # vertex_colors, and the face->vertex conversion pulls in SciPy. Taking the
+    # arrays directly avoids that path.
+    orig_centroids = None
+    orig_face_colors = None
+    if part.visual.kind == "face":
+        orig_centroids = part.triangles_center.copy()
+        orig_face_colors = part.visual.face_colors.copy()
+        part = trimesh.Trimesh(
+            vertices=part.vertices.copy(),
+            faces=part.faces.copy(),
+            process=False)
+
+    shape = _welded(part)
+    points, faces, collapses = fast_simplification.simplify(
+        shape.vertices, shape.faces, target_count=target,
+        return_collapses=True, preserve_border=keep_borders)
+    points, faces, moved_to = fast_simplification.replay_simplification(
+        shape.vertices, shape.faces, collapses)
+    if len(faces) == 0:
+        raise ValueError("nothing would be left of this mesh: ask for more faces")
+
+    result = trimesh.Trimesh(vertices=points, faces=faces, process=False)
+
+    if orig_centroids is not None:
+        _transfer_face_colors(orig_centroids, orig_face_colors, result)
+    elif part.visual.kind == "vertex":
+        old = part.visual.vertex_colors[part.faces.ravel()]
+        new = moved_to[shape.faces.ravel()]
+        colors = np.zeros((len(points), 4))
+        np.add.at(colors, new, old)
+        colors /= np.maximum(np.bincount(new, minlength=len(points)), 1)[:, None]
+        result.visual = trimesh.visual.ColorVisuals(
+            result, vertex_colors=np.rint(colors).astype(np.uint8))
+    elif part.visual.kind == "texture":
+        result.visual = trimesh.visual.TextureVisuals(
+            material=part.visual.material)
+    return result
+
+
+def mesh_decimate(inp, s, out_dir):
+    fmt = s.get("format", "glb")
+    keep = s.get("keep")
+    if keep is not None and not (0 < float(keep) <= 1):
+        raise ValueError("keep must be between 0 and 1")
+
+    scene = trimesh.load_scene(inp)
+    parts = _scene_parts(scene)
+    if not parts:
+        raise ValueError("3D scene contains no mesh geometry")
+
+    total_faces = sum(len(p[2].faces) for p in parts)
+    wanted = int(s.get("faces", 0)) or round(
+        total_faces * float(keep if keep is not None else 0.5))
+    wanted = max(wanted, 4 * len(parts))
+
+    if wanted >= total_faces:
+        return _export_scene(scene, out_dir, fmt)
+
+    for _, _, part, _ in parts:
+        if _has_picture(part) and _real_picture(part, inp):
+            raise ValueError(
+                "this mesh has an image texture, which decimation would lose. "
+                "Use an untextured or vertex-coloured mesh")
+
+    keep_borders = bool(s.get("keep_borders", True))
+    new_scene = trimesh.Scene()
+
+    for node_name, geom_name, part, transform in parts:
+        share = len(part.faces) / total_faces
+        part_target = max(4, round(wanted * share))
+        decimated = _decimate_part(part, part_target, keep_borders)
+        new_scene.add_geometry(
+            decimated, node_name=node_name, geom_name=node_name,
+            transform=transform)
+
+    return _export_scene(new_scene, out_dir, fmt)
+
+
 def format_convert(inp, s, out_dir):
     fmt = str(s.get("format", "glb")).lower()
     mesh = _load_mesh(inp)
@@ -193,6 +359,7 @@ HANDLERS = {
     "3d.analyze.inspect": analyze_inspect,
     "3d.analyze.measure": analyze_measure,
     "3d.format.convert": format_convert,
+    "3d.mesh.decimate": mesh_decimate,
     "3d.mesh.repair": mesh_repair,
     "3d.mesh.transform": mesh_transform,
 }

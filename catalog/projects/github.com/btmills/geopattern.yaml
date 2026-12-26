@@ -16,6 +16,6 @@ activity:
   archived: false
 status: triaged
 could_add:
-- vector.generate.pattern
+- color.generate.pattern
 notes: 'vector-design-font: Seeded geometric SVG patterns, but unmaintained since 2021.'
 risks: Inactive.

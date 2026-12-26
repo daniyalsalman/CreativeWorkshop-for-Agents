@@ -1,0 +1,32 @@
+machine: mediainfo
+kind: provider
+implements: provider-protocol@1
+summary: Technical facts about video, audio and image files (MediaInfo).
+
+upstream:
+  repo: https://github.com/MediaArea/MediaInfo
+  package: pypi:pymediainfo
+  version: "26.12"
+  license: BSD-2-Clause
+  forms: [library, cli]
+  also:
+    - repo: https://github.com/sbraz/pymediainfo
+      license: MIT
+      version: "8.0.0"
+integration: library
+
+runtime:
+  type: venv
+  python: "3.12"
+  requirements: requirements.txt
+  network: none
+entry: src/adapter.py
+fusable: false
+
+bindings:
+  - media.probe.info@1
+
+version: 0.1.0
+status: experimental
+license: Apache-2.0
+maintainers: []

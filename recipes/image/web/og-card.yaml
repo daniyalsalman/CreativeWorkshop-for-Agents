@@ -1,0 +1,9 @@
+recipe: image.web.og-card
+version: 1.0.0
+summary: "Make a 1200 by 630 share card in WebP from any photo, ready for links and social previews."
+input: Image
+output: Image
+steps:
+  - image.geometry.crop@1:       { aspect: 1.9047619047619047, gravity: center }
+  - image.geometry.resize@1:     { width: 1200, height: 630 }
+  - image.compress.web-budget@1: { max_size_kb: 200 }

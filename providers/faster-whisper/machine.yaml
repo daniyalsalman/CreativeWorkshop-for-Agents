@@ -1,7 +1,7 @@
 machine: faster-whisper
 kind: provider
 implements: provider-protocol@1
-summary: Speech to captions with word timing, using OpenAI's Whisper large-v3-turbo on the CPU. The model (814 MB) is downloaded once on first use, checksum-verified.
+summary: Speech to captions, transcripts and the spoken language, with word timing, using OpenAI's Whisper large-v3-turbo on the CPU. The model (814 MB) is downloaded once on first use, checksum-verified.
 
 upstream:
   repo: https://github.com/SYSTRAN/faster-whisper
@@ -44,8 +44,11 @@ fusable: false
 
 bindings:
   - audio.transcribe.subtitles@1
+  - audio.transcribe.speech@1
+  - audio.transcribe.text@1
+  - audio.transcribe.detect-language@1
 
-version: 0.1.0
+version: 0.2.0
 status: experimental
 license: Apache-2.0
 maintainers: []

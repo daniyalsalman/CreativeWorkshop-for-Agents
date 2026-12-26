@@ -12,6 +12,7 @@ from urllib.parse import unquote, unquote_plus
 
 import fitz
 from fitz import mupdf
+from PIL import Image, ImageChops, ImageOps
 
 PROVIDER = "pymupdf"
 fitz.set_messages(stream=sys.stderr)    # MuPDF prints warnings about damaged files, which must not mix with the replies
@@ -630,10 +631,519 @@ def layers_to_psd(inp, s, out_dir):
                         "props": {"converted": True, "width": size[0], "height": size[1], "layers": len(psd)}}}
 
 
+def _unique_answers(pairs):
+    result = {}
+    for name, value in pairs:
+        # JSON distinguishes booleans from numbers, including inside multi-select lists.
+        if name in result and json.dumps(result[name], sort_keys=True) != json.dumps(value, sort_keys=True):
+            raise ValueError(f"field {name!r} has more than one answer")
+        result[name] = value
+    return result
+
+
+def _answers(path):
+    """Accept named answers or an edited export. An omitted answer leaves the field alone."""
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            data = json.load(f, object_pairs_hook=_unique_answers)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"the data file is not valid JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError('the data file must map field names to values, such as {"full_name": "Jane Roe"}')
+    forms = data.get("forms")
+    if isinstance(forms, list) and (forms or "header" in data) and all(isinstance(form, dict) for form in forms):
+        fields = (field for form in forms for group in form.values() if isinstance(group, list) for field in group)
+        data = _unique_answers((field["name"], field.get("values", field.get("value"))) for field in fields
+                               if isinstance(field, dict) and field.get("name") and ("values" in field or "value" in field))
+    if not data:
+        raise ValueError("the data file has no values to fill in")
+    return data
+
+
+def _text_value(name, value):
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise ValueError(f"field {name!r} takes text or a number, got {json.dumps(value, ensure_ascii=False)}")
+    return str(value)
+
+
+def _load_options(doc, page, field):
+    """PyMuPDF loses label/value pairs when the widget inherits its choices."""
+    if doc.xref_get_key(field.xref, "Opt")[0] != "null":
+        return
+    owner = _owner(doc, field)
+    kind, options = doc.xref_get_key(owner, "Opt")
+    if kind != "null":
+        doc.xref_set_key(field.xref, "Opt", options)
+        try:
+            field.choice_values = page.load_widget(field.xref).choice_values
+        finally:
+            doc.xref_set_key(field.xref, "Opt", "null")
+
+
+def _choice_value(name, field, value):
+    """The chosen row numbers and the values to store; a choice may be named by its label or its stored value."""
+    values = value if isinstance(value, list) else [] if value == "" else [value]
+    values = [_text_value(name, v) for v in values]
+    options = [(o, o) if isinstance(o, str) else tuple(o) for o in field.choice_values or []]
+    if len(values) > 1 and not field.field_flags & fitz.PDF_CH_FIELD_IS_MULTI_SELECT:
+        raise ValueError(f"field {name!r} takes one choice, got {len(values)}")
+    rows = []
+    for v in values:
+        matches = [i for i, option in enumerate(options) if v in option]
+        if len(matches) > 1:
+            raise ValueError(f"field {name!r} has more than one choice matching {v!r}")
+        row = matches[0] if matches else None
+        if row is None:
+            if field.field_type == fitz.PDF_WIDGET_TYPE_COMBOBOX and field.field_flags & fitz.PDF_CH_FIELD_IS_EDIT:
+                return [], [v]
+            raise ValueError(f"field {name!r} has no choice {v!r}. Its choices are: {', '.join(o[1] for o in options)}")
+        if row not in rows:
+            rows.append(row)
+    rows.sort()
+    return rows, [options[row][0] for row in rows]
+
+
+def _plain(name):
+    """A state's name as people read it: a space is stored as #20."""
+    return re.sub("#([0-9a-fA-F]{2})", lambda m: chr(int(m[1], 16)), str(name))
+
+
+def _state(button):
+    """The name of a button's on state, which is Yes for a box that has no drawing yet."""
+    return _plain(button.on_state()) if (button.button_states() or {}).get("normal") else "Yes"
+
+
+def _button_value(name, fields, value):
+    """The state to switch on, or False for none."""
+    states = list(dict.fromkeys(_state(f) for f in fields))
+    if value is False or value == "" or value == "Off":
+        return False
+    if isinstance(value, str) and value in states:
+        return value
+    if fields[0].field_type == fitz.PDF_WIDGET_TYPE_CHECKBOX and len(states) == 1:
+        if value is True:
+            return states[0]
+        raise ValueError(f"field {name!r} is a checkbox: use true or false, got {value!r}")
+    raise ValueError(f"field {name!r} has no choice {value!r}. Its choices are: {', '.join(map(str, states))}")
+
+
+def _owner(doc, field):
+    """The object that holds the field's value: boxes that share one name keep it on their parent."""
+    xref, seen = field.xref, set()
+    while doc.xref_get_key(xref, "T")[0] == "null" and doc.xref_get_key(xref, "Parent")[0] == "xref":
+        if xref in seen:
+            raise ValueError("the PDF form has a circular field reference")
+        seen.add(xref)
+        xref = int(doc.xref_get_key(xref, "Parent")[1].split()[0])
+    return xref
+
+
+def _switch(doc, field, on):
+    """Turn a button on or off. PyMuPDF stores the choice as text, but readers expect the name of a state."""
+    if doc.xref_get_key(field.xref, "AP/N")[0] == "null":    # no tick was ever drawn for this box
+        field.field_value = on
+        field.update()
+    pdf = fitz._as_pdf_document(doc)
+    button = mupdf.pdf_new_indirect(pdf, field.xref, 0)
+    owner = mupdf.pdf_new_indirect(pdf, _owner(doc, field), 0)
+    looks = mupdf.pdf_dict_getp(button, "AP/N")
+    names = [mupdf.pdf_dict_get_key(looks, i) for i in range(mupdf.pdf_dict_len(looks))]
+    state = next((n for n in names if mupdf.pdf_to_name(n) != "Off"), None) if on else None
+    state = state or mupdf.pdf_new_name("Off")
+    mupdf.pdf_dict_puts(button, "AS", state)
+    mupdf.pdf_dict_dels(button, "V")
+    mupdf.pdf_dict_puts(owner, "V", state)
+
+
+def _look(doc, field):
+    kind, value = doc.xref_get_key(field.xref, "AP/N")
+    return int(value.split()[0]) if kind == "xref" else 0
+
+
+def _size(doc, field):
+    """The width and height the text runs in. On the page the two are swapped when the field is turned sideways."""
+    left, bottom, right, top = map(float, re.findall(r"-?[\d.]+", doc.xref_get_key(_look(doc, field), "BBox")[1]))
+    return right - left, top - bottom
+
+
+def _by_fallback(doc, field):
+    """Whether MuPDF had to fetch another font for some letters, which it lays out in its own way."""
+    return b"\n1 0 0 -1 " in doc.xref_stream(_look(doc, field))
+
+
+def _keep_style(doc, field, flags, size):
+    """Leave the field as its author made it, so that it behaves the same when someone types in it."""
+    doc.xref_set_key(field.xref, "Ff", str(flags))
+    style = doc.xref_get_key(field.xref, "DA")[1]
+    doc.xref_set_key(field.xref, "DA", fitz.get_pdf_str(re.sub(r"\S+ Tf", f"{size:g} Tf", style)))
+
+
+def _spills(doc, field):
+    """Whether some of the drawn text falls outside the field, where readers cut it off without a word."""
+    width, _ = _size(doc, field)
+    # MuPDF can use a second, narrower clip inside the field for fallback fonts.
+    # Both rectangles share the same horizontal axis in the upright appearance.
+    left, right = 1, width - 1
+    stream = doc.xref_stream(_look(doc, field))
+    for x, w in re.findall(rb"(-?[\d.]+) -?[\d.]+ ([\d.]+) [\d.]+ re\s+W\s+n", stream):
+        # Right-to-left glyph positioning can round a few hundredths of a point below the inset.
+        left = max(left, float(x) - 0.05)
+        right = min(right, float(x) + float(w))
+    deep = 0.45 if _by_fallback(doc, field) else 0.22       # how far letters reach below their line, as a part of the size
+    with fitz.open() as scratch:        # on a page of its own the text is upright, and nothing is cut off
+        page = scratch.new_page()
+        pdf = fitz._as_pdf_document(scratch)
+        look = mupdf.pdf_graft_object(pdf, mupdf.pdf_new_indirect(fitz._as_pdf_document(doc), _look(doc, field), 0))
+        mupdf.pdf_dict_dels(look, "Matrix")
+        scratch.xref_set_key(page.xref, "Resources", f"<</XObject<</Look {mupdf.pdf_to_num(look)} 0 R>>>>")
+        contents = scratch.get_new_xref()
+        scratch.update_object(contents, "<<>>")
+        scratch.update_stream(contents, b"/Look Do", new=True)
+        scratch.xref_set_key(page.xref, "Contents", f"{contents} 0 R")
+        for span in scratch[0].get_texttrace():
+            for code, _, (x, y), box in span["chars"]:
+                if not chr(code).isspace() and (min(x, box[0]) < left or max(x, box[2]) > right
+                                                or page.rect.height - y < 1 + deep * span["size"]):
+                    return True
+    return False
+
+
+def _center_single_line(doc, field):
+    """Center a fallback line after layout. A wrapped answer still needs a smaller font."""
+    look = _look(doc, field)
+    stream = doc.xref_stream(look)
+    if len(set(re.findall(rb"1 0 0 -1 \S+ (\S+) Tm", stream))) > 1:
+        return False
+    height = _size(doc, field)[1]
+    up = (height - 1.35 * field.text_fontsize) / 2 - 2
+    doc.update_stream(look, re.sub(rb"(\n1 0 0 -1 \S+) \S+ cm", lambda m: b"%s %.3f cm" % (m[1], height - up),
+                                   stream, count=1))
+    return True
+
+
+def _shrink_to_fit(doc, field, *, center=False):
+    while (center and not _center_single_line(doc, field)) or _spills(doc, field):
+        if field.text_fontsize and field.text_fontsize <= 4:
+            raise ValueError(f"the answer for {field.field_name!r} cannot fit. Use shorter text, or more lines if the field allows them")
+        field.text_fontsize = max(4, (field.text_fontsize or 12) * 0.9)
+        field.update()
+
+
+def _draw_text(doc, field, value):
+    """With a fallback font MuPDF draws one line too low, or at size 0, but it lays out several lines well."""
+    field.field_value = value
+    field.update()
+    flags, size, (width, height) = field.field_flags, field.text_fontsize, _size(doc, field)
+    several, fallback = flags & fitz.PDF_TX_FIELD_IS_MULTILINE, _by_fallback(doc, field)
+    if value.encode("cp1252", "ignore").decode("cp1252") == value:
+        if several:
+            _shrink_to_fit(doc, field)
+            _keep_style(doc, field, flags, size)
+        elif value:
+            # Leave room for the inset on both sides. Restore the original style for subsequent typing.
+            try:
+                length = fitz.get_text_length(value, fontname=field.text_font or "Helv", fontsize=1)
+            except ValueError:  # a custom font has no built-in metrics
+                length = fitz.get_text_length(value, fontsize=1)
+            fit = min((width - 4) / max(length, 1), (height - 2.5) / 1.35)
+            if fit < min(4, size or 4):
+                raise ValueError(f"the answer for {field.field_name!r} cannot fit. Use shorter text")
+            if size and fit < size:
+                field.text_fontsize = fit
+                field.update()
+            # Font metrics can underestimate the actual width, especially for accents.
+            _shrink_to_fit(doc, field)
+            _keep_style(doc, field, flags, size)
+        return
+    # letters reach about 0.9 of the size above the line they stand on and 0.45 below it
+    field.text_fontsize = size or 12 if several else max(4, min(size or 12, (height - 2.5) / 1.35))
+    if fallback:
+        field.field_flags = flags | fitz.PDF_TX_FIELD_IS_MULTILINE
+    field.update()
+    _shrink_to_fit(doc, field, center=fallback and not several)
+    _keep_style(doc, field, flags, size)
+
+
+def _draw_list(doc, field, rows, values):
+    """MuPDF draws a list from its first row and marks nothing, so draw the part with the choice and mark it."""
+    choices, size, flags = field.choice_values, field.text_fontsize, field.field_flags
+    options = doc.xref_get_key(field.xref, "Opt")
+    field.field_value = values[0] if values else ""
+    field.text_fontsize = size or 12
+    field.update()
+    width, height = _size(doc, field)
+    step = field.text_fontsize * (1.2 if _by_fallback(doc, field) else 1.116)
+    first = max(0, rows[0] - max(1, int((height - 2) / step)) + 1) if rows else 0
+    field.choice_values = choices[first:]
+    field.update()
+    fallback = _by_fallback(doc, field)
+    step = field.text_fontsize * (1.2 if fallback else 1.116)
+    top = height - 2 - (0 if fallback else step * 0.25)
+    marks = b"".join(b"%.3f %.3f %.3f %.3f re f\n" % (1, top - step * (row - first + 1), width - 2, step) for row in rows)
+    look = _look(doc, field)
+    doc.update_stream(look, doc.xref_stream(look).replace(b"\nW\nn\n", b"\nW\nn\nq .6 .757 .855 rg\n" + marks + b"Q\n", 1))
+    field.choice_values = choices
+    doc.xref_set_key(field.xref, "Opt", options[1])
+    _keep_style(doc, field, flags, size)
+    stored, owner = [fitz.get_pdf_str(v) for v in values], _owner(doc, field)
+    doc.xref_set_key(owner, "V", stored[0] if len(stored) == 1 else f"[{''.join(stored)}]" if stored else "null")
+    doc.xref_set_key(owner, "I", f"[{' '.join(map(str, rows))}]" if rows else "null")
+    doc.xref_set_key(owner, "TI", str(first))
+
+
+def _formula(doc, field):
+    """The script that works out a field from the others, or None."""
+    for xref in (field.xref, _owner(doc, field)):
+        if doc.xref_get_key(xref, "AA/C")[0] != "null":
+            kind, script = doc.xref_get_key(xref, "AA/C/JS")
+            return doc.xref_stream(int(script.split()[0])).decode("utf-8", "replace") if kind == "xref" else script
+    return None
+
+
+def _uses(formula, changed):
+    """Whether a formula reads one of the changed fields. One that cannot be followed is assumed to."""
+    text = r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')"""
+    formula = re.sub(r"/\*.*?\*/", " ", formula, flags=re.S)
+    names = [name[1:-1] for name in re.findall(rf"getField\(\s*{text}\s*\)", formula)]
+    rest = re.sub(rf"getField\(\s*{text}\s*\)", " ", formula)
+    simple = rf"AFSimple_Calculate\(\s*{text}\s*,\s*(?:new\s+Array\s*\(\s*|\[\s*)?({text}(?:\s*,\s*{text})*)\s*[)\]]?\s*\)"
+    for call in re.finditer(simple, rest):
+        for quoted in re.findall(text, call[2]):
+            names += [quoted[1:-1], *(name.strip() for name in quoted[1:-1].split(","))]
+    rest = re.sub(simple, " ", rest)
+    if "\\" in "".join(names) or set(re.findall(r"[^\W\d]\w*|[\"']", rest)) - {"event", "value", "this", "AFMakeNumber", "Number"}:
+        return True
+    return any(field == name or field.startswith(name + ".") for name in names for field in changed)
+
+
+def _outdated(formulas, changed):
+    """The totals that the changed answers make wrong, also through other totals, unless they have a new value too."""
+    reached, before = set(changed), None
+    while before != reached:
+        before = set(reached)
+        reached |= {name for name, formula in formulas.items() if name not in reached and _uses(formula, reached)}
+    return [name for name in formulas if name in reached and name not in changed]
+
+
+def _check_form(doc):
+    """Refuse a rewrite if it would invalidate a signature or split two representations of a form."""
+    catalog = doc.pdf_catalog()
+    if doc.xref_get_key(catalog, "AcroForm/XFA")[0] != "null":
+        raise ValueError("this form has XFA data. Use a PDF with only AcroForm fields to preserve the other answers")
+    if doc.xref_get_key(catalog, "Perms/DocMDP")[0] != "null":
+        raise ValueError("this PDF is signed, and filling it in would break the signature")
+    pdf = mupdf.pdf_document_from_fz_document(doc.this)
+    fields = mupdf.pdf_dict_getp(mupdf.pdf_load_object(pdf, catalog), "AcroForm/Fields")
+    # A signature can be on a parent or have no page annotation at all.
+    pending, seen = [(fields, "")], set()
+    while pending:
+        group, inherited = pending.pop()
+        for i in range(mupdf.pdf_array_len(group)):
+            field = mupdf.pdf_array_get(group, i)
+            xref = mupdf.pdf_to_num(field)
+            if xref:
+                if xref in seen:
+                    raise ValueError("the PDF form has repeated or circular field references")
+                seen.add(xref)
+            kind = mupdf.pdf_to_name(mupdf.pdf_dict_gets(field, "FT")) or inherited
+            if kind == "Sig" and mupdf.pdf_dict_gets(field, "V").m_internal:
+                raise ValueError("this PDF is signed, and filling it in would break the signature")
+            kids = mupdf.pdf_dict_gets(field, "Kids")
+            if kids.m_internal:
+                pending.append((kids, kind))
+
+
+def pdf_fill_form(inp, s, out_dir, data):
+    answers = _answers(data)
+    with fitz.open(inp) as doc:
+        _require_unlocked(doc)
+        _check_form(doc)
+        choices = (fitz.PDF_WIDGET_TYPE_COMBOBOX, fitz.PDF_WIDGET_TYPE_LISTBOX)
+        fields = {}
+        pages = list(doc)    # a field stops working once its page is let go
+        for page in pages:
+            for field in page.widgets():
+                if field.field_type == fitz.PDF_WIDGET_TYPE_SIGNATURE:
+                    if doc.xref_get_key(field.xref, "V")[0] != "null":
+                        raise ValueError("this PDF is signed, and filling it in would break the signature")
+                elif field.field_type != fitz.PDF_WIDGET_TYPE_BUTTON:
+                    if field.field_name in answers and field.field_type in choices:
+                        _load_options(doc, page, field)
+                    fields.setdefault(field.field_name, []).append(field)
+        if not fields:
+            raise ValueError("this PDF has no form fields to fill in")
+        unknown = [name for name in answers if name not in fields]
+        if unknown:
+            raise ValueError(f"this form has no field named {', '.join(map(repr, unknown))}. "
+                             f"Its fields are: {', '.join(fields)}")
+        buttons = (fitz.PDF_WIDGET_TYPE_CHECKBOX, fitz.PDF_WIDGET_TYPE_RADIOBUTTON)
+        texts = (fitz.PDF_WIDGET_TYPE_TEXT, fitz.PDF_WIDGET_TYPE_COMBOBOX)
+        formulas = {name: next(filter(None, (_formula(doc, f) for f in group)), None)
+                    for name, group in fields.items() if group[0].field_type in texts}
+        formulas = {name: formula for name, formula in formulas.items() if formula is not None}
+        plan, changed = [], []
+        for name, value in answers.items():
+            group = fields[name]
+            field, rows = group[0], []
+            if any(f.field_type != field.field_type for f in group):
+                raise ValueError(f"field {name!r} has copies of different types")
+            if field.field_type in buttons:
+                value = _button_value(name, group, value)
+                same = all((_plain(f.field_value) == _state(f)) == (value == _state(f)) for f in group)
+            elif field.field_type in choices:
+                rows, value = _choice_value(name, field, value)
+                for other in group[1:]:
+                    if other.choice_values != field.choice_values or _choice_value(name, other, value) != (rows, value):
+                        raise ValueError(f"field {name!r} has copies with different choices")
+                current = [f.field_value for f in group]
+                same = all(value == (v if isinstance(v, list) else [v] if v else []) for v in current)
+            else:
+                value = _text_value(name, value)
+                same = all(value == (f.field_value or "") for f in group)
+                for copy in group:
+                    if copy.text_maxlen and len(value) > copy.text_maxlen:
+                        raise ValueError(f"field {name!r} holds {copy.text_maxlen} characters at most, got {len(value)}")
+            if field.field_type == fitz.PDF_WIDGET_TYPE_TEXT and any(f.field_flags & fitz.PDF_TX_FIELD_IS_PASSWORD for f in group):
+                if same:
+                    continue
+                raise ValueError(f"field {name!r} is a password, which anyone could read in the filled PDF. Leave it out")
+            if any(f.field_flags & fitz.PDF_FIELD_IS_READ_ONLY for f in group):
+                if same:
+                    continue
+                if name not in formulas:    # people cannot type in a total, but the form itself changes it
+                    raise ValueError(f"field {name!r} is read-only in this form")
+            plan.append((name, group, rows, value))
+            if not same:
+                changed.append(name)
+        outdated = _outdated(formulas, changed)
+        if outdated and s.get("totals", "check") != "leave":
+            raise ValueError(f"this form works out {', '.join(map(repr, outdated))} from other answers, which is not done here, so "
+                             "the old value would be wrong. Give the new value as well, or set totals to leave")
+        for name, group, rows, value in plan:
+            # switch the old button off before the new one on: they share one stored value
+            for field in sorted(group, key=lambda f: f.field_type in buttons and _state(f) == value):
+                if field.field_type in buttons:
+                    _switch(doc, field, value is not False and _state(field) == value)
+                elif field.field_type == fitz.PDF_WIDGET_TYPE_LISTBOX:
+                    _draw_list(doc, field, rows, value)
+                elif field.field_type == fitz.PDF_WIDGET_TYPE_COMBOBOX:
+                    # the page shows the choice's label, which may differ from the value the form stores
+                    label = field.choice_values[rows[0]] if rows else value[0] if value else ""
+                    owner = _owner(doc, field)
+                    options = doc.xref_get_key(field.xref, "Opt")[1]
+                    _draw_text(doc, field, label if isinstance(label, str) else label[1])
+                    doc.xref_set_key(field.xref, "Opt", options)
+                    doc.xref_set_key(owner, "V", fitz.get_pdf_str(value[0]) if value else "null")
+                    doc.xref_set_key(owner, "I", f"[{rows[0]}]" if rows else "null")
+                else:
+                    _draw_text(doc, field, value)
+        out = os.path.join(out_dir, "document.pdf")
+        doc.save(out, garbage=3, deflate=True, encryption=fitz.PDF_ENCRYPT_KEEP, no_new_id=True)
+        count = len(doc)
+    props = {"format": "pdf", "pages": count, "filled": len(plan), "bytes": os.path.getsize(out)}
+    if outdated:
+        props["totals_not_updated"] = outdated
+    return {"document": {"path": out, "format": "pdf", "props": props}}
+
+
+def _compare_image(page, dpi, size):
+    # Render the displayed crop, including rotation, annotations and form values.
+    # Align the top left corners without stretching either page.
+    pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csRGB, alpha=False, annots=True)
+    image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    if image.size == size:
+        return image
+    padded = Image.new("RGB", size, "white")
+    padded.paste(image)
+    return padded
+
+
+def _highlight(before, after, tolerance):
+    # Compare all three channels so a colour change at equal brightness still shows.
+    red, green, blue = ImageChops.difference(before, after).split()
+    delta = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    changed = delta.point(lambda value: 255 if value > tolerance else 0)
+    if not changed.getbbox():
+        return after, False
+    old, new = before.convert("L"), after.convert("L")
+    # Keep the surrounding page readable. Blue marks lighter pixels (ink removed),
+    # orange marks darker pixels (ink added), and purple marks a change of colour.
+    result = ImageOps.colorize(new, "#777777", "#ffffff")
+    result.paste("#7629a5", mask=changed)
+    for lighter, darker, colour in ((new, old, "#005dc2"), (old, new, "#c54d00")):
+        mask = ImageChops.subtract(lighter, darker).point(lambda value: 255 if value > tolerance else 0)
+        result.paste(colour, mask=ImageChops.darker(mask, changed))
+    return result, True
+
+
+def _comparison_page(report, number, before, after, dpi, tolerance, changed_only):
+    boxes = [page.rect for page in (before, after) if page is not None]
+    width, height = max(box.width for box in boxes), max(box.height for box in boxes)
+    bounds = (fitz.Rect(0, 0, width, height) * fitz.Matrix(dpi / 72, dpi / 72)).irect
+    size = (bounds.width, bounds.height)
+    if min(size) < 1 or max(size) > 16000 or size[0] * size[1] > 16000000:
+        raise ValueError(f"page {number} is too large to compare at {dpi} dpi; lower the dpi")
+    if before is None or after is None:
+        status = "Added" if before is None else "Removed"
+        image = _compare_image(after if before is None else before, dpi, size)
+        legend = "Revised page" if before is None else "Original page"
+    else:
+        old = _compare_image(before, dpi, size)
+        new = _compare_image(after, dpi, size)
+        image, changed = _highlight(old, new, tolerance)
+        resized = before.rect != after.rect
+        if not changed and not resized and changed_only:
+            return False
+        status = "Changed" if changed or resized else "Unchanged"
+        legend = "Blue: lighter   Orange: darker   Purple: colour change" if changed else "No ink changes"
+        if resized:
+            legend += f"   |   Size: {before.rect.width:g} x {before.rect.height:g} to {after.rect.width:g} x {after.rect.height:g} pt"
+    page = report.new_page(width=max(560, width), height=height + 46)
+    page.insert_text((12, 17), f"Page {number} - {status}", fontname="hebo", fontsize=12)
+    page.insert_text((12, 34), legend, fontsize=9)
+    png = io.BytesIO()
+    image.save(png, format="PNG")
+    page.insert_image(fitz.Rect(0, 46, width, height + 46), stream=png.getvalue(), keep_proportion=False)
+    return status != "Unchanged"
+
+
+def pdf_compare(inp, s, out_dir, revised):
+    pages, dpi, tolerance = s.get("pages", "all"), s.get("dpi", 144), s.get("tolerance", 0)
+    if pages not in ("all", "changed"):
+        raise ValueError("pages must be all or changed")
+    for name, value, low, high in (("dpi", dpi, 72, 300), ("tolerance", tolerance, 0, 255)):
+        if type(value) is not int or not low <= value <= high:
+            raise ValueError(f"{name} must be an integer from {low} to {high}")
+    out = os.path.join(out_dir, "comparison.pdf")
+    with fitz.open(inp) as original, fitz.open(revised) as updated, fitz.open() as report:
+        for doc in (original, updated):
+            _require_unlocked(doc)
+            if not doc.is_pdf or not len(doc):
+                raise ValueError("both inputs must be PDFs with at least one page")
+        count = max(len(original), len(updated))
+        changed = 0
+        for i in range(count):
+            before = original[i] if i < len(original) else None
+            after = updated[i] if i < len(updated) else None
+            changed += _comparison_page(report, i + 1, before, after, dpi, tolerance, pages == "changed")
+        if not len(report):
+            page = report.new_page(width=560, height=90)
+            subject = "1 page" if count == 1 else f"{count} pages"
+            page.insert_text((12, 30), f"No visual differences across {subject}.", fontsize=12)
+        props = {"format": "pdf", "pages": len(report), "compared_pages": count, "changed_pages": changed,
+                 "added_pages": max(0, len(updated) - len(original)),
+                 "removed_pages": max(0, len(original) - len(updated))}
+        report.save(out, deflate=True, garbage=3, no_new_id=True)
+    props["bytes"] = os.path.getsize(out)
+    return {"document": {"path": out, "format": "pdf", "props": props}}
+
+
 HANDLERS = {
     "image.layers.to-psd": layers_to_psd,
     "document.pdf.redact": pdf_redact,
+    "document.pdf.fill-form": pdf_fill_form,
     "document.pdf.compress": pdf_compress,
+    "document.pdf.compare": pdf_compare,
     "document.pdf.booklet": pdf_booklet,
     "vector.convert.to-svg": vector_to_svg,
 }
@@ -644,8 +1154,15 @@ def invoke(params):
     if cap not in HANDLERS:
         raise LookupError(cap)
     inputs = params["inputs"]
-    return {"outputs": HANDLERS[cap]((inputs.get("document") or next(iter(inputs.values())))["path"],
-                                     params.get("settings") or {}, params["output_dir"])}
+    args = [(inputs.get("document") or next(iter(inputs.values())))["path"],
+            params.get("settings") or {}, params["output_dir"]]
+    if cap == "document.pdf.fill-form":
+        args.append(inputs["data"]["path"])
+    elif cap == "document.pdf.compare":
+        if not inputs.get("revised", {}).get("path"):
+            raise ValueError("supply a second PDF as revised")
+        args.append(inputs["revised"]["path"])
+    return {"outputs": HANDLERS[cap](*args)}
 
 
 def describe(_params):

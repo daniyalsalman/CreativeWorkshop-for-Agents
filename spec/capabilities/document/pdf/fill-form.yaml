@@ -1,0 +1,11 @@
+capability: document.pdf.fill-form
+version: 1.0.0
+summary: Fill in a PDF form from a JSON file of field names and values.
+inputs:
+  document: { type: Document, primary: true }
+  data:     { type: Data }
+outputs:
+  document: { type: Document, primary: true }
+settings:
+  totals: { type: string, enum: [check, leave], default: check, description: "fields the form works out itself are not recalculated: check stops when one would be out of date and has no new value in the data, leave keeps its old value" }
+deterministic: true
