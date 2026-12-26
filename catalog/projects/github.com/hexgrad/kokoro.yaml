@@ -15,8 +15,9 @@ activity:
   last_push: '2025-08-06'
   latest_release: kokoro 0.9.4 (PyPI, 2025-04-05)
   archived: false
-status: triaged
-could_add:
+status: integrated
+selected_for:
 - audio.generate.speech
 notes: 'audio: Much lighter/faster CPU TTS; no cloning and repo inactive for 16 months.'
-risks: inactive
+risks: "Inactive since 2025. Runs from the ONNX files of thewh1teagle/kokoro-onnx (MIT). Its text reader (misaki) uses espeak-ng,
+  which is GPL-3.0, in the provider's own process."

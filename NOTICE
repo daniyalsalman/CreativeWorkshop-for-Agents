@@ -29,6 +29,11 @@ audio.transcribe.detect-language) download OpenAI's Whisper large-v3-turbo model
 drawn with Poppins ExtraBold by the Poppins Project Authors (SIL Open Font License 1.1). Both are
 checked by SHA-256, kept in the local .cw folder, and never stored in this repository.
 
+The voice-over utility (audio.generate.speech) downloads the Kokoro 1.0 model and voices by hexgrad (Apache-2.0),
+converted by the kokoro-onnx project (MIT), the first time it is used. Both are checked by SHA-256 and never stored
+in this repository. It finds the sounds of words with espeak-ng, which is licensed GPL-3.0-or-later and runs only in
+that provider's own process.
+
 Test speech: conformance/fixtures/audio/speech.flac is an excerpt of President John F. Kennedy's
 inaugural address, January 20, 1961, a work of the United States government in the public domain.
 

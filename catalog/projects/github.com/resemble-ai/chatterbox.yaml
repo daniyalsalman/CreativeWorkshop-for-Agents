@@ -17,8 +17,9 @@ activity:
   archived: false
 status: triaged
 selected_for:
-- audio.generate.speech
 - audio.generate.speech-clone
+could_add:
+- audio.generate.speech
 notes: 'audio: One permissive model family covers both plain TTS and zero-shot voice cloning, 20+ languages,
   runs on CPU/MPS.'
 risks: Outputs carry an imperceptible PerTh watermark; voice cloning needs a consent policy.

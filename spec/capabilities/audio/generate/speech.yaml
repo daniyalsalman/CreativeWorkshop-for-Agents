@@ -1,0 +1,12 @@
+capability: audio.generate.speech
+version: 1.0.0
+summary: "Turn text into speech: read a script aloud as a voice-over with a natural voice, in English, Spanish, French, Italian, Portuguese or Hindi."
+inputs:
+  text: { type: Text, primary: true }
+outputs:
+  audio: { type: Audio, primary: true }
+settings:
+  language: { type: string, enum: [en-us, en-gb, es, fr, hi, it, pt-br], default: en-us, description: "the language the text is written in; it is not translated" }
+  voice:    { type: string, default: auto, description: "the name of a voice of this language; auto takes its clearest one, and an unknown name lists the choices" }
+  speed:    { type: number, minimum: 0.5, maximum: 2, default: 1, description: "1 is a calm reading pace, 1.2 is a fifth faster" }
+deterministic: true

@@ -1,0 +1,34 @@
+machine: kokoro
+kind: provider
+implements: provider-protocol@1
+summary: Kokoro, a small network that reads text aloud with natural voices, on the CPU. A download of about 300 MB.
+
+upstream:
+  repo: https://github.com/hexgrad/kokoro
+  version: "1.0"
+  license: Apache-2.0
+  forms: [library]
+integration: library
+
+runtime:
+  type: venv
+  python: "3.12"
+  requirements: requirements.txt
+  network: none
+  files:       # Kokoro 1.0 in ONNX form, in half precision, from the kokoro-onnx project
+    - path: model/kokoro.onnx
+      url: https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.fp16.onnx
+      sha256: c1610a859f3bdea01107e73e50100685af38fff88f5cd8e5c56df109ec880204
+    - path: model/voices.bin
+      url: https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
+      sha256: bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d
+entry: src/adapter.py
+fusable: false
+
+bindings:
+  - audio.generate.speech@1
+
+version: 0.1.0
+status: experimental
+license: Apache-2.0
+maintainers: []
