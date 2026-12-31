@@ -3956,6 +3956,26 @@ def video_timeline_reverse(inp, s, out_dir):
     return {"video": _video_out(out, "mp4")}
 
 
+def image_convert_cubemap(inp, s, out_dir):
+    info = _probe(inp)
+    if not info["has_video"] or info["width"] != 2 * info["height"]:
+        raise Stop("image.not-360", "a full panorama must be twice as wide as it is high",
+                   "choose a 2:1 equirectangular picture")
+    size = s["size"]
+    faces = {"front": (0, 0), "right": (90, 0), "back": (180, 0), "left": (-90, 0),
+             "up": (0, 90), "down": (0, -90)}
+    out = os.path.join(out_dir, "cubemap.zip")
+    with tempfile.TemporaryDirectory(dir=out_dir) as stage:
+        for name, (yaw, pitch) in faces.items():
+            view = (f"v360=input=equirect:output=flat:h_fov=90:v_fov=90:yaw={yaw}:pitch={pitch}:"
+                    f"w={size}:h={size}:interp=lanczos")
+            _run(["-i", inp, "-vf", f"format=gbrap,{view}", "-frames:v", "1",
+                  "-pix_fmt", "rgba", os.path.join(stage, name + ".png")])
+        files = _pack_zip(stage, out)
+    return {"archive": {"path": out, "format": "zip",
+                        "props": {"format": "zip", "count": len(files), "bytes": os.path.getsize(out)}}}
+
+
 def video_transform_flatten_360(inp, s, out_dir):
     info = _probe(inp)
     if not info["has_video"]:
@@ -5785,6 +5805,7 @@ HANDLERS = {
     "video.timeline.split": ("video", video_timeline_split),
     "video.timeline.trim": ("video", video_timeline_trim),
     "video.transform.crop": ("video", video_transform_crop),
+    "image.convert.cubemap": ("image", image_convert_cubemap),
     "video.transform.flatten-360": ("video", video_transform_flatten_360),
     "video.transform.reframe": ("video", video_transform_reframe),
     "video.transform.rotate": ("video", video_transform_rotate),

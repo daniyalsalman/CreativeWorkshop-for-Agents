@@ -31,6 +31,7 @@ entry: src/adapter.py
 fusable: false
 
 bindings:
+  - image.convert.cubemap@1
   - audio.analyze.clipping@1
   - audio.analyze.loudness@1
   - audio.analyze.mono-compatibility@1

@@ -6510,6 +6510,38 @@ class ReverseTests(VideoFixture):
         self.assertFalse(self.play(self.counting(sound=False))["props"]["has_audio"])
 
 
+class CubemapTests(VideoFixture):
+    def test_faces_and_edges(self):
+        # The fixture encodes the direction of each ray as red (right), green (up), blue (front).
+        source = os.path.join(os.path.dirname(__file__), "..", "..", "..", "conformance", "fixtures", "image", "sphere.png")
+        size = 65
+        archive = adapter.image_convert_cubemap(source, {"size": size}, self.dir)["archive"]
+        centers = {"front": (128, 128, 255), "back": (128, 128, 0), "right": (255, 128, 128),
+                   "left": (0, 128, 128), "up": (128, 255, 128), "down": (128, 0, 128)}
+        faces = {}
+        with zipfile.ZipFile(archive["path"]) as zf:
+            self.assertCountEqual(zf.namelist(), [name + ".png" for name in centers])
+            for name, center in centers.items():
+                path = zf.extract(name + ".png", self.dir)
+                self.assertEqual(adapter._png_props(path)["width"], size)
+                self.assertEqual(adapter._png_props(path)["height"], size)
+                faces[name] = self.pixels(path, size, size)[0]
+                for actual, expected in zip(faces[name][size * size // 2], center):
+                    self.assertAlmostEqual(actual, expected, delta=4)
+        for first, second in (("front", "right"), ("right", "back"), ("back", "left"), ("left", "front")):
+            for a, b in zip(faces[first][size - 1::size], faces[second][::size]):
+                self.assertLessEqual(max(abs(x - y) for x, y in zip(a, b)), 5)
+        for a, b in ((faces["front"][:size], faces["up"][-size:]), (faces["front"][-size:], faces["down"][:size])):
+            for top, bottom in zip(a, b):
+                self.assertLessEqual(max(abs(x - y) for x, y in zip(top, bottom)), 5)
+
+    def test_rejects_an_ordinary_photo(self):
+        path = self.clip("photo.png", "-f", "lavfi", "-i", "color=red:s=320x180", "-frames:v", "1")
+        with self.assertRaisesRegex(adapter.Stop, "twice as wide"):
+            adapter.image_convert_cubemap(path, {"size": 64}, self.dir)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "cubemap.zip")))
+
+
 class Flatten360Tests(VideoFixture):
     """The scene is red ahead, green to the right, blue behind, yellow to the left, white above and black below."""
 

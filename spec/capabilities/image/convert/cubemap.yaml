@@ -1,0 +1,15 @@
+capability: image.convert.cubemap
+version: 1.0.0
+summary: Turn a full 360° panorama into six square skybox faces for a 3D scene.
+inputs:
+  image: { type: Image, primary: true, description: "a 2:1 equirectangular panorama with the forward view in the middle" }
+outputs:
+  archive:
+    type: Archive
+    primary: true
+    description: >-
+      ZIP with front, right, back, left, up and down PNGs. The horizon runs across the middle
+      of the four side faces. The front meets the bottom of up and the top of down.
+settings:
+  size: { type: integer, minimum: 16, maximum: 4096, default: 1024, description: "width and height of each face in pixels" }
+deterministic: true
