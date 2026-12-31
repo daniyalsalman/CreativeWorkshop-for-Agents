@@ -1,0 +1,28 @@
+machine: libvips
+kind: provider
+implements: provider-protocol@1
+summary: Make Deep Zoom tiles from large pictures with a streaming image pipeline.
+upstream:
+  repo: https://github.com/libvips/libvips
+  package: pypi:pyvips-binary
+  version: "8.18.8"
+  license: LGPL-2.1-or-later
+  forms: [library]
+  also:
+    - repo: https://github.com/libvips/pyvips
+      version: "3.2.0"
+      license: MIT
+integration: library
+runtime:
+  type: venv
+  python: "3.12"
+  requirements: requirements.txt
+  network: none
+entry: src/adapter.py
+fusable: false
+bindings:
+  - image.geometry.tile-pyramid@1
+version: 0.1.0
+status: experimental
+license: Apache-2.0
+maintainers: []

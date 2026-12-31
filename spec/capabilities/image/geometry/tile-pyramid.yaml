@@ -1,0 +1,14 @@
+capability: image.geometry.tile-pyramid
+version: 1.0.0
+summary: Make a Deep Zoom tile pyramid for viewing large images a small region at a time.
+inputs:
+  image: { type: Image, primary: true, description: "a photograph, scan or illustration" }
+outputs:
+  archive:
+    type: Archive
+    primary: true
+    description: "ZIP with image.dzi and PNG tiles in image_files/level/column_row.png. Keep the descriptor and folder together."
+settings:
+  tile_size: { type: integer, minimum: 64, maximum: 2048, default: 256, description: "tile width and height in pixels before overlap, with smaller tiles at the edges" }
+  overlap: { type: integer, minimum: 0, maximum: 32, default: 1, description: "extra pixels on each side that touches another tile" }
+deterministic: true

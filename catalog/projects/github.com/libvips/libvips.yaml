@@ -17,13 +17,14 @@ activity:
   last_push: '2026-12-18'
   latest_release: v8.19.0
   archived: false
-status: triaged
+status: integrated
+claims: [image.geometry.tile-pyramid]
+adds: [image.geometry.tile-pyramid]
 could_add:
 - image.adjust.local-contrast
 - image.color.convert-profile
 - image.composite.blend
 - image.geometry.smart-crop
-- image.geometry.tile-pyramid
 - material.texture.channel-pack
 - material.texture.resize
 notes: '3d-animation: Already chosen elsewhere; bandjoin/extract_band do channel packing in one command
